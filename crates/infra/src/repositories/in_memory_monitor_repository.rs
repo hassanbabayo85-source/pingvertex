@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 use application::ports::MonitorRepository;
 use application::ports::monitor_repository::QuotaCheckOutcome;
 use async_trait::async_trait;
-use domain::Monitor;
+use domain::{Monitor, MonitorKind};
 use domain::shared::ids::{MonitorId, TenantId, UserId};
 
 /// Simple in-memory repository for development and tests.
@@ -208,7 +208,34 @@ impl MonitorRepository for InMemoryMonitorRepository {
 
         let current_count = monitors
             .values()
-            .filter(|existing| existing.tenant_id == tenant_id)
+            .filter(|existing| {
+                existing.tenant_id == tenant_id
+                    && existing.kind != MonitorKind::Heartbeat
+            })
+            .count() as u32;
+
+        if current_count >= limit {
+            return Ok(QuotaCheckOutcome::QuotaExceeded);
+        }
+
+        monitors.insert(monitor.id, monitor.clone());
+        Ok(QuotaCheckOutcome::Saved)
+    }
+
+    async fn save_heartbeat_if_within_quota(
+        &self,
+        monitor: &Monitor,
+        tenant_id: TenantId,
+        limit: u32,
+    ) -> Result<QuotaCheckOutcome, Box<dyn std::error::Error + Send + Sync>> {
+        let mut monitors = self.monitors.write().unwrap();
+
+        let current_count = monitors
+            .values()
+            .filter(|existing| {
+                existing.tenant_id == tenant_id
+                    && existing.kind == MonitorKind::Heartbeat
+            })
             .count() as u32;
 
         if current_count >= limit {

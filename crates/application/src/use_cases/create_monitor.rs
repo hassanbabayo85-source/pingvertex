@@ -15,7 +15,10 @@ use domain::{
     AuditAction, AuditLogEntry, AuditLogEntryId, CheckInterval, ExpectedStatus, HeartbeatToken,
     Host, Monitor, MonitorBuilder, MonitorKind, MonitorName, ResourceLimits, Timeout, Url,
     entities::Assertion,
-    entities::{MAX_REGIONS_PER_MONITOR, MAX_UPTIME_MONITORS, MIN_UPTIME_INTERVAL_SECONDS},
+    entities::{
+        MAX_HEARTBEAT_MONITORS, MAX_REGIONS_PER_MONITOR, MAX_UPTIME_MONITORS,
+        MIN_UPTIME_INTERVAL_SECONDS,
+    },
     shared::ids::{TenantId, UserId},
     shared::types::{AuthenticatedUser, Permission},
 };
@@ -210,21 +213,53 @@ where
             .map_err(CreateMonitorError::Other)?;
 
         // ── Atomic count-then-insert under the plan's quota ───────
-        match self
-            .repository
-            .save_if_within_quota(&monitor, tenant_id, entitlements.max_uptime_monitors)
-            .await
-            .map_err(CreateMonitorError::Other)?
-        {
+        //
+        // Heartbeat monitors have a separate quota
+        // (`max_heartbeat_monitors`) enforced by
+        // save_heartbeat_if_within_quota. All other kinds share
+        // `max_uptime_monitors` enforced by save_if_within_quota. The
+        // two counters are independent: creating a heartbeat monitor
+        // does not consume an uptime slot, and vice-versa.
+        let (quota_key, allowed, outcome) = if monitor.kind == MonitorKind::Heartbeat {
+            (
+                MAX_HEARTBEAT_MONITORS,
+                u64::from(entitlements.max_heartbeat_monitors),
+                self.repository
+                    .save_heartbeat_if_within_quota(
+                        &monitor,
+                        tenant_id,
+                        entitlements.max_heartbeat_monitors,
+                    )
+                    .await
+                    .map_err(CreateMonitorError::Other)?,
+            )
+        } else {
+            (
+                MAX_UPTIME_MONITORS,
+                u64::from(entitlements.max_uptime_monitors),
+                self.repository
+                    .save_if_within_quota(
+                        &monitor,
+                        tenant_id,
+                        entitlements.max_uptime_monitors,
+                    )
+                    .await
+                    .map_err(CreateMonitorError::Other)?,
+            )
+        };
+
+        match outcome {
             QuotaCheckOutcome::Saved => {}
             QuotaCheckOutcome::QuotaExceeded => {
+                // `current` is reported as `allowed` here, matching the
+                // pre-existing behaviour of the uptime branch — the
+                // QuotaExceeded outcome does not carry a count, and
+                // adding an extra SELECT in the rejection path would
+                // add a round-trip without changing the caller's
+                // decision. If precise usage reporting becomes required,
+                // extend QuotaCheckOutcome instead.
                 return Err(CreateMonitorError::ResourceLimitExceeded(
-                    ResourceLimitError::new(
-                        MAX_UPTIME_MONITORS,
-                        u64::from(entitlements.max_uptime_monitors),
-                        u64::from(entitlements.max_uptime_monitors),
-                        "increase_resource_limit",
-                    ),
+                    ResourceLimitError::new(quota_key, allowed, allowed, "increase_resource_limit"),
                 ));
             }
         }

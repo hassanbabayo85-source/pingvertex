@@ -1077,16 +1077,56 @@ impl MonitorRepository for PostgresMonitorRepository {
             .execute(&mut *tx)
             .await?;
 
-        let current_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM monitors WHERE tenant_id = $1")
-                .bind(tenant_id.0)
-                .fetch_one(&mut *tx)
-                .await?;
+        // max_uptime_monitors counts non-heartbeat monitors only.
+        // Heartbeat monitors have their own quota (see
+        // save_heartbeat_if_within_quota below and the ResourceLimits
+        // doc "Heartbeat monitors (separate quota)").
+        let current_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM monitors WHERE tenant_id = $1 AND kind <> 'heartbeat'",
+        )
+        .bind(tenant_id.0)
+        .fetch_one(&mut *tx)
+        .await?;
 
         if current_count as u32 >= limit {
             // `tx` is dropped here without `commit()`, which sqlx turns
             // into an automatic ROLLBACK — releasing the advisory lock
             // and guaranteeing no partial write happened.
+            return Ok(QuotaCheckOutcome::QuotaExceeded);
+        }
+
+        Self::insert_or_replace(&mut tx, monitor).await?;
+        tx.commit().await?;
+
+        Ok(QuotaCheckOutcome::Saved)
+    }
+
+    async fn save_heartbeat_if_within_quota(
+        &self,
+        monitor: &Monitor,
+        tenant_id: TenantId,
+        limit: u32,
+    ) -> RepoResult<QuotaCheckOutcome> {
+        let mut tx = self.pool.begin().await?;
+
+        // Distinct advisory-lock namespace from save_if_within_quota so
+        // heartbeat and non-heartbeat inserts on the same tenant do not
+        // serialize against each other — they touch disjoint row sets
+        // and enforce independent quotas.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+            .bind(format!("monitors:heartbeat:{}", tenant_id.0))
+            .execute(&mut *tx)
+            .await?;
+
+        let current_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM monitors WHERE tenant_id = $1 AND kind = 'heartbeat'",
+        )
+        .bind(tenant_id.0)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if current_count as u32 >= limit {
+            // Drop tx → automatic ROLLBACK → advisory lock released.
             return Ok(QuotaCheckOutcome::QuotaExceeded);
         }
 

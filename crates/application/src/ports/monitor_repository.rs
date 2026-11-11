@@ -232,7 +232,28 @@ pub trait MonitorRepository: Send + Sync {
     /// See `PostgresMonitorRepository::save_if_within_quota` for the
     /// reference implementation of the underlying mechanism, which is
     /// the reusable pattern intended for future resource types.
+    /// Saves `monitor` iff the tenant's non-heartbeat monitor count is
+    /// strictly below `limit`. Heartbeat monitors are excluded from this
+    /// count — they have their own quota enforced by
+    /// [`save_heartbeat_if_within_quota`] (see `ResourceLimits` doc,
+    /// "Heartbeat monitors (separate quota)"). Concurrency-safe: the
+    /// count and insert execute under an advisory lock.
     async fn save_if_within_quota(
+        &self,
+        _monitor: &Monitor,
+        _tenant_id: TenantId,
+        _limit: u32,
+    ) -> RepoResult<QuotaCheckOutcome> {
+        unimplemented!()
+    }
+
+    /// Saves `monitor` iff the tenant's heartbeat monitor count is
+    /// strictly below `limit`. Independent from
+    /// [`save_if_within_quota`]: heartbeat inserts do not consume
+    /// `max_uptime_monitors` slots and vice-versa. The two methods use
+    /// different advisory-lock namespaces so they do not serialize
+    /// against each other.
+    async fn save_heartbeat_if_within_quota(
         &self,
         _monitor: &Monitor,
         _tenant_id: TenantId,
@@ -372,6 +393,17 @@ where
     ) -> RepoResult<QuotaCheckOutcome> {
         (**self)
             .save_if_within_quota(monitor, tenant_id, limit)
+            .await
+    }
+
+    async fn save_heartbeat_if_within_quota(
+        &self,
+        monitor: &Monitor,
+        tenant_id: TenantId,
+        limit: u32,
+    ) -> RepoResult<QuotaCheckOutcome> {
+        (**self)
+            .save_heartbeat_if_within_quota(monitor, tenant_id, limit)
             .await
     }
 
