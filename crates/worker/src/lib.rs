@@ -58,6 +58,9 @@ pub use http_check_executor::HttpCheckExecutor;
 pub mod multi_check_executor;
 pub use multi_check_executor::MultiCheckExecutor;
 
+pub mod monitor_reconciliation_worker;
+pub use monitor_reconciliation_worker::MonitorReconciliationWorker;
+
 pub mod retention_worker;
 pub use retention_worker::{
     DEFAULT_BATCH_SIZE, DEFAULT_RETENTION_INTERVAL, RetentionWorker, SweepSummary,

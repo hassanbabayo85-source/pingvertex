@@ -187,6 +187,28 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     });
 
+    // Batch A-3 — periodic reconciliation of `monitors.resource_limit_suspended`.
+    // The DB claim filter (`resource_limit_suspended = false`) is the
+    // authoritative gate; this worker keeps the flag in sync with
+    // `max_uptime_monitors` so a tenant at 101/100 runs exactly 100
+    // monitors — neither 0 (the pre-A-2 bug) nor 101 (which would allow
+    // every monitor to run until the flag updates).
+    let monitor_reconciliation_worker = worker::MonitorReconciliationWorker::new(
+        tenant_repository.clone(),
+        monitor_repository.clone(),
+        std::sync::Arc::new(infra::EnvResourceLimitResolver::from_env().expect("bad env")),
+        std::time::Duration::from_secs(300),
+    );
+    let monitor_reconciliation_cancel = cancel_token.clone();
+    tokio::spawn(async move {
+        if let Err(err) = monitor_reconciliation_worker
+            .run_forever(monitor_reconciliation_cancel)
+            .await
+        {
+            tracing::error!(error=%err, "monitor reconciliation worker stopped unexpectedly");
+        }
+    });
+
     let api_flow_repository = Arc::new(PostgresApiFlowRepository::new(
         pool.clone(),
         secret_cipher.clone(),
