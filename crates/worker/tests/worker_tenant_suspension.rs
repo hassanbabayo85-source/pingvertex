@@ -1,10 +1,16 @@
 use application::ports::{MonitorRepository, SchedulingRepository, TenantRepository};
+use application::use_cases::ReconcileMonitorEntitlementsUseCase;
+use application::use_cases::TenantReconciliationResult;
 use chrono::Utc;
 use domain::shared::ids::{MonitorId, TenantId, UserId};
 use domain::{MonitorBuilder, MonitorKind};
 use infra::repositories::postgres_monitor_repository::PostgresMonitorRepository;
 use infra::repositories::postgres_scheduling_repository::PostgresSchedulingRepository;
 use infra::repositories::postgres_tenant_repository::PostgresTenantRepository;
+use infra::repositories::InMemoryResourceLimitResolver;
+use domain::ResourceLimits;
+use serial_test::serial;
+use std::sync::Arc;
 use sqlx::PgPool;
 use std::time::Duration;
 use uuid::Uuid;
@@ -36,6 +42,7 @@ async fn get_pool() -> (PgPool, infra::test_support::ExclusiveTestGuard) {
 }
 
 #[tokio::test]
+#[serial]
 async fn scheduler_claims_active_tenant_monitor() {
     let (pool, _guard) = get_pool().await;
     let tenant_repo = PostgresTenantRepository::new(pool.clone());
@@ -73,6 +80,7 @@ async fn scheduler_claims_active_tenant_monitor() {
 }
 
 #[tokio::test]
+#[serial]
 async fn scheduler_ignores_suspended_tenant_monitor() {
     let (pool, _guard) = get_pool().await;
     let tenant_repo = PostgresTenantRepository::new(pool.clone());
@@ -124,4 +132,222 @@ async fn scheduler_ignores_suspended_tenant_monitor() {
         tenant.id,
         claims.len()
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Batch A-4 — reconciliation invariants (brief §3, tests 5–8). Each
+// assertion is tenant-scoped so the shared DB is race-free even without
+// clear_tables (worker tests have no common module and no truncate
+// helper); #[serial] on every test in this file removes intra-binary
+// interleaving on top of setup_pool_exclusive's inter-binary lock.
+// ─────────────────────────────────────────────────────────────────────
+
+fn limits_with_max_uptime(max: u32) -> ResourceLimits {
+    let mut l = ResourceLimits::free_v1_fixture();
+    l.max_uptime_monitors = max;
+    l
+}
+
+async fn reconcile_for_tenant(
+    pool: &PgPool,
+    tenant_id: TenantId,
+    max_uptime: u32,
+) -> TenantReconciliationResult {
+    let concrete = InMemoryResourceLimitResolver::default()
+        .with_override(tenant_id, limits_with_max_uptime(max_uptime));
+    let resolver: Arc<dyn application::ports::ResourceLimitResolver> = Arc::new(concrete);
+    let monitor_repo: Arc<dyn MonitorRepository> =
+        Arc::new(PostgresMonitorRepository::new(pool.clone()));
+    let use_case = ReconcileMonitorEntitlementsUseCase::new(resolver, monitor_repo);
+    use_case.reconcile_tenant(tenant_id).await.unwrap()
+}
+
+async fn insert_monitor_at(
+    pool: &PgPool,
+    name: &str,
+    user_id: Uuid,
+    tenant_id: Uuid,
+    created_at: chrono::DateTime<Utc>,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO monitors (
+            id, user_id, tenant_id, regions, name, url, method,
+            expected_status, interval_seconds, timeout_seconds,
+            enabled, resource_limit_suspended, ssl_check_enabled,
+            ssl_expiry_warning_days, kind, created_at, updated_at, next_due_at
+        )
+        VALUES (
+            $1, $2, $3, ARRAY['us-east'], $4, 'http://example.com', 'GET',
+            200, 60, 10, true, false, true, 14, 'http',
+            $5, $5, now() - interval '1 minute'
+        )
+        "#,
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(tenant_id)
+    .bind(name)
+    .bind(created_at)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// Creates a tenant with `count` monitors, deterministically ordered so
+/// that `returned_ids[0]` is the oldest and `returned_ids[count-1]` is
+/// the newest (1-second spacing), then runs reconciliation with `limit`.
+async fn setup_over_limit_tenant(
+    pool: &PgPool,
+    count: usize,
+    limit: u32,
+) -> (TenantId, Vec<Uuid>) {
+    let user_id = UserId::new();
+    insert_test_user(pool, user_id).await;
+    let tenant = domain::Tenant::new(TenantId::new(), "Over Limit Co", user_id).unwrap();
+    PostgresTenantRepository::new(pool.clone())
+        .create(&tenant)
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    let mut ids = Vec::with_capacity(count);
+    for i in 0..count {
+        // index 0 = oldest (age = (count-1) seconds); index count-1 = newest (age = 0)
+        let age_ms = ((count - 1 - i) as i64) * 1000;
+        let created_at = now - chrono::Duration::milliseconds(age_ms);
+        ids.push(
+            insert_monitor_at(
+                pool,
+                &format!("m-{i:04}"),
+                user_id.0,
+                tenant.id.0,
+                created_at,
+            )
+            .await,
+        );
+    }
+
+    let _ = reconcile_for_tenant(pool, tenant.id, limit).await;
+    (tenant.id, ids)
+}
+
+#[tokio::test]
+#[serial]
+async fn over_limit_tenant_runs_exactly_limit() {
+    // Brief §3, test 5: 101 monitors / limit 100 → exactly 100 claims.
+    // Would have failed pre-A-2 (0 claims) and pre-A-1 (101 claims).
+    let (pool, _guard) = get_pool().await;
+    let (tenant_id, _ids) = setup_over_limit_tenant(&pool, 101, 100).await;
+
+    let repo = PostgresSchedulingRepository::new(pool.clone());
+    let claims = repo
+        .claim_due_monitors(200, Uuid::new_v4(), Duration::from_secs(60), Utc::now())
+        .await
+        .unwrap();
+    let ours = claims
+        .iter()
+        .filter(|c| c.monitor.tenant_id.0 == tenant_id.0)
+        .count();
+    assert_eq!(
+        ours, 100,
+        "exactly 100 monitors must execute (not 0, not 101)"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn over_limit_suspends_only_the_newest() {
+    // Brief §3, test 6: only the newest excess monitor is suspended —
+    // not the whole tenant.
+    let (pool, _guard) = get_pool().await;
+    let (tenant_id, ids) = setup_over_limit_tenant(&pool, 101, 100).await;
+
+    let suspended: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM monitors WHERE tenant_id = $1 AND resource_limit_suspended = true",
+    )
+    .bind(tenant_id.0)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(suspended.len(), 1, "exactly one monitor suspended");
+    assert_eq!(
+        suspended[0], ids[100],
+        "the newest monitor (ids[100]) must be the one suspended"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn raising_limit_restores_eligibility() {
+    // Brief §3, test 7: raise limit 100 → 101, previously suspended
+    // monitor becomes claimable deterministically.
+    let (pool, _guard) = get_pool().await;
+    let (tenant_id, ids) = setup_over_limit_tenant(&pool, 101, 100).await;
+
+    let suspended_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM monitors WHERE tenant_id = $1 AND resource_limit_suspended = true",
+    )
+    .bind(tenant_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(suspended_before, 1);
+
+    let result = reconcile_for_tenant(&pool, tenant_id, 101).await;
+    assert_eq!(
+        result.newly_unsuspended, 1,
+        "the one suspended monitor must be unsuspended"
+    );
+
+    let suspended_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM monitors WHERE tenant_id = $1 AND resource_limit_suspended = true",
+    )
+    .bind(tenant_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(suspended_after, 0, "all 101 monitors must be eligible");
+
+    let repo = PostgresSchedulingRepository::new(pool.clone());
+    let claims = repo
+        .claim_due_monitors(200, Uuid::new_v4(), Duration::from_secs(60), Utc::now())
+        .await
+        .unwrap();
+    let ours: std::collections::HashSet<Uuid> = claims
+        .iter()
+        .filter(|c| c.monitor.tenant_id.0 == tenant_id.0)
+        .map(|c| c.monitor.id.0)
+        .collect();
+    assert_eq!(ours.len(), 101, "all 101 must now be claimable");
+    assert!(
+        ours.contains(&ids[100]),
+        "the previously suspended id must be claimable"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn reconciliation_is_idempotent() {
+    // Brief §3, test 8: two reconciliations with unchanged limit → no-op.
+    let (pool, _guard) = get_pool().await;
+    let (tenant_id, _ids) = setup_over_limit_tenant(&pool, 101, 100).await;
+
+    let second = reconcile_for_tenant(&pool, tenant_id, 100).await;
+    assert_eq!(second.newly_suspended, 0);
+    assert_eq!(second.newly_unsuspended, 0);
+    assert_eq!(second.total_monitors, 101);
+    assert_eq!(second.limit, 100);
+
+    let suspended_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM monitors WHERE tenant_id = $1 AND resource_limit_suspended = true",
+    )
+    .bind(tenant_id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(suspended_count, 1, "still exactly one suspended");
 }

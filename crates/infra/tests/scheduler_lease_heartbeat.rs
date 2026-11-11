@@ -234,3 +234,189 @@ async fn renew_lease_keeps_a_long_running_check_owned() {
         "a heartbeated lease must remain exclusively owned by its worker"
     );
 }
+
+// ─────────────────────────────────────────────────────────────────────
+// Batch A-4 — resource_limit_suspended enforcement (brief §3, tests 1–3,
+// 9, 10). Each test starts by truncating the shared schema so the global
+// `claim_due_monitors` returns only the monitors this test inserted.
+// ─────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+#[serial]
+async fn claim_claims_enabled_non_suspended_monitor() {
+    // Brief §3, test 1: baseline. Enabled, non-suspended monitor in an
+    // active tenant is claimable.
+    let (pool, _guard) = common::setup_pool_exclusive().await;
+    common::clear_tables(&pool).await;
+
+    let user_id = Uuid::new_v4();
+    let tenant_id = common::insert_user(&pool, domain::UserId(user_id)).await;
+    let monitor_id = insert_due_monitor(&pool, "claim-enabled", user_id, tenant_id.0).await;
+
+    let repo = PostgresSchedulingRepository::new(pool.clone());
+    let claims = repo
+        .claim_due_monitors(10, Uuid::new_v4(), Duration::from_secs(60), chrono::Utc::now())
+        .await
+        .unwrap();
+
+    assert_eq!(claims.len(), 1, "exactly one due monitor must be claimed");
+    assert_eq!(claims[0].monitor.id.0, monitor_id);
+}
+
+#[tokio::test]
+#[serial]
+async fn claim_skips_manually_disabled_monitor() {
+    // Brief §3, test 2: user enabled=false is never claimable, even if
+    // resource_limit_suspended is false.
+    let (pool, _guard) = common::setup_pool_exclusive().await;
+    common::clear_tables(&pool).await;
+
+    let user_id = Uuid::new_v4();
+    let tenant_id = common::insert_user(&pool, domain::UserId(user_id)).await;
+    let monitor_id = insert_due_monitor(&pool, "claim-disabled", user_id, tenant_id.0).await;
+
+    sqlx::query("UPDATE monitors SET enabled = false WHERE id = $1")
+        .bind(monitor_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let repo = PostgresSchedulingRepository::new(pool.clone());
+    let claims = repo
+        .claim_due_monitors(10, Uuid::new_v4(), Duration::from_secs(60), chrono::Utc::now())
+        .await
+        .unwrap();
+
+    assert!(
+        claims.iter().all(|c| c.monitor.id.0 != monitor_id),
+        "manually-disabled monitor must never be claimed"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn claim_skips_resource_limit_suspended_monitor() {
+    // Brief §3, test 3 — the specific bug commit 7df2f3a fixed.
+    let (pool, _guard) = common::setup_pool_exclusive().await;
+    common::clear_tables(&pool).await;
+
+    let user_id = Uuid::new_v4();
+    let tenant_id = common::insert_user(&pool, domain::UserId(user_id)).await;
+    let monitor_id = insert_due_monitor(&pool, "claim-suspended", user_id, tenant_id.0).await;
+
+    sqlx::query("UPDATE monitors SET resource_limit_suspended = true WHERE id = $1")
+        .bind(monitor_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let repo = PostgresSchedulingRepository::new(pool.clone());
+    let claims = repo
+        .claim_due_monitors(10, Uuid::new_v4(), Duration::from_secs(60), chrono::Utc::now())
+        .await
+        .unwrap();
+
+    assert!(
+        claims.iter().all(|c| c.monitor.id.0 != monitor_id),
+        "resource-limit-suspended monitor must never be claimed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn concurrent_workers_cannot_double_claim() {
+    // Brief §3, test 9: two scheduler workers racing on the same due
+    // monitor — exactly one wins (FOR UPDATE SKIP LOCKED at the SQL level).
+    let (pool, _guard) = common::setup_pool_exclusive().await;
+    common::clear_tables(&pool).await;
+
+    let user_id = Uuid::new_v4();
+    let tenant_id = common::insert_user(&pool, domain::UserId(user_id)).await;
+    let monitor_id = insert_due_monitor(&pool, "concurrent-claim", user_id, tenant_id.0).await;
+
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let p = pool.clone();
+        handles.push(tokio::spawn(async move {
+            let repo = PostgresSchedulingRepository::new(p);
+            repo.claim_due_monitors(
+                10,
+                Uuid::new_v4(),
+                Duration::from_secs(60),
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap()
+        }));
+    }
+
+    let mut winners = 0usize;
+    for handle in handles {
+        let claims = handle.await.unwrap();
+        winners += claims.iter().filter(|c| c.monitor.id.0 == monitor_id).count();
+    }
+    assert_eq!(
+        winners, 1,
+        "exactly one worker must win the contended monitor"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn active_lease_survives_suspension_and_blocks_further_claims() {
+    // Brief §3, test 10 — formalises the policy chosen in A-1/A-2/A-3:
+    //   * a monitor suspended mid-execution is not forcibly revoked;
+    //   * the current lease owner may continue to renew;
+    //   * a fresh claim attempt by any worker (including the original)
+    //     after the lease expires is blocked by the DB filter.
+    let (pool, _guard) = common::setup_pool_exclusive().await;
+    common::clear_tables(&pool).await;
+
+    let user_id = Uuid::new_v4();
+    let tenant_id = common::insert_user(&pool, domain::UserId(user_id)).await;
+    let monitor_id = insert_due_monitor(&pool, "active-lease-suspended", user_id, tenant_id.0).await;
+
+    let repo = PostgresSchedulingRepository::new(pool.clone());
+    let owner = Uuid::new_v4();
+    let intruder = Uuid::new_v4();
+    let initial = repo
+        .claim_due_monitors(1, owner, Duration::from_secs(120), chrono::Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].monitor.id.0, monitor_id);
+
+    // Suspend mid-flight.
+    sqlx::query("UPDATE monitors SET resource_limit_suspended = true WHERE id = $1")
+        .bind(monitor_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Another worker must not be able to claim it (both lease AND
+    // suspension block the claim).
+    let intruder_claim = repo
+        .claim_due_monitors(1, intruder, Duration::from_secs(60), chrono::Utc::now())
+        .await
+        .unwrap();
+    assert!(
+        intruder_claim.iter().all(|c| c.monitor.id.0 != monitor_id),
+        "suspended + leased monitor must not be re-claimable"
+    );
+
+    // The current owner's lease must remain renewable — we do NOT
+    // forcibly revoke a running execution on suspension.
+    let renewed = repo
+        .renew_lease(
+            MonitorId(monitor_id),
+            owner,
+            Duration::from_secs(120),
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        renewed,
+        "suspension must not forcibly revoke an active lease"
+    );
+}
