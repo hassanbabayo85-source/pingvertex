@@ -344,8 +344,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             worker_config.max_concurrent_checks,
         )
         .with_tenant_repository(tenant_repository.clone())
-        .with_entitlement_repositories(
-            monitor_repository.clone(),
+        .with_resource_limit_resolver(
             std::sync::Arc::new(infra::EnvResourceLimitResolver::from_env().expect("bad env")),
         )
         .with_backpressure(

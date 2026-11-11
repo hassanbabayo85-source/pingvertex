@@ -7,7 +7,7 @@ use std::{
 use rand::{Rng, rng};
 
 use application::ports::{
-    MonitorRepository, ResourceLimitResolver, SchedulingRepository, TenantRepository,
+    ResourceLimitResolver, SchedulingRepository, TenantRepository,
 };
 use async_trait::async_trait;
 use chrono::Utc;
@@ -137,7 +137,6 @@ pub struct DurableScheduler<R, E> {
     execution_retry_limit: u32,
     execution_retry_base: Duration,
     tenant_repository: Option<Arc<dyn TenantRepository>>,
-    monitor_repository: Option<Arc<dyn MonitorRepository>>,
     /// TASK 5 — resolves the tenant's subscription entitlements. When
     /// absent, the scheduler fails safe (skips monitor checks).
     resource_limit_resolver: Option<Arc<dyn ResourceLimitResolver>>,
@@ -196,7 +195,6 @@ where
                     .min(10_000),
             ),
             tenant_repository: None,
-            monitor_repository: None,
             resource_limit_resolver: None,
             max_concurrency_per_tenant: 4,
             due_claim_limit_per_tenant: 4,
@@ -210,15 +208,15 @@ where
         self
     }
 
-    /// TASK 5 — installs the monitor repository used for the
-    /// over-entitlement check, and the subscription entitlement resolver
-    /// that replaces the old wallet/PAYG gate.
-    pub fn with_entitlement_repositories(
+    /// Installs the resource-limit resolver that replaced the old
+    /// wallet/PAYG gate. The worker does not read the monitor
+    /// repository itself; resource-limit enforcement is performed by
+    /// the DB claim filter (`resource_limit_suspended = false`, see
+    /// postgres_scheduling_repository.rs) plus periodic reconciliation.
+    pub fn with_resource_limit_resolver(
         mut self,
-        monitor_repository: Arc<dyn MonitorRepository>,
         resource_limit_resolver: Arc<dyn ResourceLimitResolver>,
     ) -> Self {
-        self.monitor_repository = Some(monitor_repository);
         self.resource_limit_resolver = Some(resource_limit_resolver);
         self
     }
@@ -521,31 +519,15 @@ where
                             None
                         });
 
-                    // Defense in depth: if the tenant currently has more
-                    // monitors than the plan allows, skip this claim now.
-                    // (Reconciliation should already have suspended it.)
-                    if let (Some(ent), Some(mon_repo)) = (&entitlements, &self.monitor_repository) {
-                        let total = mon_repo
-                            .count_for_tenant(claim.monitor.tenant_id)
-                            .await
-                            .unwrap_or(0);
-                        if total > u64::from(ent.max_uptime_monitors) {
-                            metrics::counter!(
-                                "checks_skipped_total",
-                                "reason" => "over_entitlement"
-                            )
-                            .increment(1);
-                            metrics::counter!("scheduler_entitlement_skips_total").increment(1);
-                            scheduling_repository
-                                .complete_claim_with_spread(
-                                    claim.monitor.id,
-                                    lease_owner,
-                                    deterministic_spread_seconds,
-                                )
-                                .await?;
-                            continue;
-                        }
-                    }
+                    // Resource-limit enforcement model:
+                    //   * The DB claim filter (`resource_limit_suspended = false`)
+                    //     is authoritative — suspended monitors are never claimed.
+                    //   * Reconciliation (ReconcileMonitorEntitlementsUseCase, run
+                    //     periodically by the worker) suspends the *newest* excess
+                    //     monitors so a tenant at 101/100 runs exactly 100.
+                    //   * The worker therefore MUST NOT skip whole tenants based on
+                    //     total count. Doing so would zero out all monitoring for
+                    //     any over-limit tenant until the next reconciliation pass.
 
                     let monitor = claim.monitor;
 
