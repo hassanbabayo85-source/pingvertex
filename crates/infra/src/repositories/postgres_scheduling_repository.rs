@@ -138,6 +138,7 @@ impl PostgresSchedulingRepository {
                 FROM monitors m
                 JOIN tenants t ON t.id = m.tenant_id
                 WHERE m.enabled = true
+                  AND m.resource_limit_suspended = false
                   AND t.status = 'active'
                   AND m.kind <> 'heartbeat'
                   AND (m.kind <> 'http' OR cardinality(m.regions) <= 1)
@@ -161,6 +162,7 @@ impl PostgresSchedulingRepository {
                               FROM monitors earlier
                               WHERE earlier.tenant_id = m.tenant_id
                                 AND earlier.enabled = true
+                                AND earlier.resource_limit_suspended = false
                                 AND earlier.kind <> 'heartbeat'
                                 AND (earlier.kind <> 'http' OR cardinality(earlier.regions) <= 1)
                                 AND earlier.lease_expires_at IS NULL
@@ -264,6 +266,7 @@ impl SchedulingRepository for PostgresSchedulingRepository {
             FROM monitors m
             JOIN tenants t ON t.id = m.tenant_id
             WHERE m.enabled = true
+              AND m.resource_limit_suspended = false
               AND t.status = 'active'
               AND m.kind <> 'heartbeat'
               AND (m.kind <> 'http' OR cardinality(m.regions) <= 1)
@@ -334,6 +337,7 @@ impl SchedulingRepository for PostgresSchedulingRepository {
             SET next_due_at = LEAST(next_due_at, NOW())
             WHERE tenant_id = $1
               AND enabled = TRUE
+              AND resource_limit_suspended = false
               AND kind <> 'heartbeat'
             "#,
         )
@@ -474,6 +478,7 @@ impl SchedulingRepository for PostgresSchedulingRepository {
                  AND m.tenant_id = e.tenant_id
                 WHERE t.status = 'active'
                   AND m.enabled = true
+                  AND m.resource_limit_suspended = false
                   AND (
                       e.status = 'QUEUED'
                       OR (e.status = 'RUNNING' AND e.lease_expires_at < $4)
