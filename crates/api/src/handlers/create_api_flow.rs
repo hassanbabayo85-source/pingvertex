@@ -35,8 +35,8 @@ pub async fn create_api_flow(
         state.api_flow_repository.clone(),
         state.id_generator,
         state.monitor_repository.clone(),
-        state.audit_log_entry_repository.clone(),
-    );
+    )
+    .with_resource_limit_resolver(state.resource_limit_resolver.clone());
 
     let flow = use_case
         .execute(request, authenticated_user)
@@ -48,6 +48,10 @@ pub async fn create_api_flow(
             CreateApiFlowError::MonitorNotFound => ApiError::not_found("monitor not found"),
             CreateApiFlowError::FlowAlreadyExists => {
                 ApiError::conflict("an api flow already exists for this monitor")
+            }
+            CreateApiFlowError::ResourceLimitExceeded(pl) => ApiError::from_resource_limit(pl),
+            CreateApiFlowError::EntitlementResolverMissing => {
+                ApiError::internal("resource limit resolver is not configured")
             }
             CreateApiFlowError::Other(err) => {
                 ApiError::internal_with_source("failed to create api flow", err)

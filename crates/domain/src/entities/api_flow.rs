@@ -11,9 +11,12 @@ use crate::shared::policies::TenantOwned;
 /// `steps` is a client-supplied, unbounded `Vec<ApiFlowStep>` with no prior
 /// limit — a flow with hundreds of steps would run for an unbounded amount
 /// of time on the worker, tying up execution resources for no legitimate
-/// reason (a real flow needs only a handful of sequential requests). 10
-/// comfortably covers real use while blocking abuse.
-pub const MAX_STEPS: usize = 10;
+/// reason (a real flow needs only a handful of sequential requests). 50
+/// is the absolute domain safety ceiling; the *enforceable* per-tenant
+/// limit is `ResourceLimits::max_api_flow_steps`, validated at startup
+/// against this ceiling so the configured value can never silently
+/// exceed what the domain accepts. See `resource_limits_env::from_env`.
+pub const MAX_STEPS: usize = 50;
 
 /// Hard cap on the total estimated serialized size of an
 /// `ApiFlow` (sum of all step byte lengths plus per-step overhead).

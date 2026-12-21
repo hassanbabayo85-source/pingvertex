@@ -2,8 +2,12 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 
+use super::postgres_audit_log_entry_repository::PostgresAuditLogEntryRepository;
+use application::ports::api_flow_repository::ApiFlowAlreadyExists;
+use application::ports::api_flow_repository::ApiFlowQuotaOutcome;
 use application::ports::{ApiFlowRepository, SecretCipher};
 use async_trait::async_trait;
+use domain::AuditLogEntry;
 use domain::shared::ids::{ApiFlowId, ApiFlowStepId, AssertionId, MonitorId, TenantId};
 use domain::{
     ApiFlow, ApiFlowStep, Assertion, AssertionOperator, FlowHeader, FlowStepName, HttpMethod,
@@ -479,11 +483,70 @@ fn operator_from_db(value: &str) -> RepoResult<AssertionOperator> {
     }
 }
 
-#[async_trait]
-impl ApiFlowRepository for PostgresApiFlowRepository {
-    async fn save(&self, flow: &ApiFlow) -> RepoResult<()> {
+impl PostgresApiFlowRepository {
+    /// Persists a quota-checked API flow and, when supplied,
+    /// its audit entry in the same PostgreSQL transaction.
+    async fn save_with_optional_audit(
+        &self,
+        flow: &ApiFlow,
+        limit: u32,
+        audit_entry: Option<&AuditLogEntry>,
+    ) -> RepoResult<ApiFlowQuotaOutcome> {
+        let tenant_id = flow.tenant_id;
         let mut tx = self.pool.begin().await?;
 
+        // Distinct advisory-lock namespace from monitors / status pages.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+            .bind(format!("api_flows:{}", tenant_id.0))
+            .execute(&mut *tx)
+            .await?;
+
+        let current: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM api_flows WHERE tenant_id = $1")
+                .bind(tenant_id.0)
+                .fetch_one(&mut *tx)
+                .await?;
+
+        let current = u64::try_from(current)?;
+
+        if current >= u64::from(limit) {
+            // A competing request may have created this monitor's flow
+            // after the application's preliminary duplicate check.
+            // Resolve that conflict under the tenant advisory lock.
+            let already_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1
+                    FROM api_flows
+                    WHERE tenant_id = $1 AND monitor_id = $2
+                )",
+            )
+            .bind(tenant_id.0)
+            .bind(flow.monitor_id.0)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            if already_exists {
+                return Err(Box::new(ApiFlowAlreadyExists { source: None }));
+            }
+
+            return Ok(ApiFlowQuotaOutcome::QuotaExceeded { current });
+        }
+
+        Self::insert_flow_tx(&self.secret_cipher, &mut tx, flow).await?;
+
+        if let Some(entry) = audit_entry {
+            PostgresAuditLogEntryRepository::insert_with_executor(&mut *tx, entry).await?;
+        }
+
+        tx.commit().await?;
+        Ok(ApiFlowQuotaOutcome::Saved)
+    }
+
+    async fn insert_flow_tx(
+        secret_cipher: &Arc<dyn SecretCipher>,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        flow: &ApiFlow,
+    ) -> RepoResult<()> {
         sqlx::query(
             r#"
             INSERT INTO api_flows (id, monitor_id, tenant_id, created_at, updated_at)
@@ -495,11 +558,23 @@ impl ApiFlowRepository for PostgresApiFlowRepository {
         .bind(flow.tenant_id.0)
         .bind(flow.created_at)
         .bind(flow.updated_at)
-        .execute(&mut *tx)
-        .await?;
+        .execute(&mut **tx)
+        .await
+        .map_err(|err| -> Box<dyn Error + Send + Sync> {
+            if err.as_database_error().is_some_and(|db| {
+                db.code().as_deref() == Some("23505")
+                    && db.constraint() == Some("uq_api_flows_monitor_id")
+            }) {
+                return Box::new(ApiFlowAlreadyExists {
+                    source: Some(Box::new(err)),
+                });
+            }
+
+            Box::new(err)
+        })?;
 
         for step in flow.steps() {
-            let persisted = encode_headers(&*self.secret_cipher, &step.headers)?;
+            let persisted = encode_headers(&**secret_cipher, &step.headers)?;
             let headers = serde_json::to_value(&persisted)?;
             let extract = serde_json::to_value(&step.extract)?;
             let order: i16 = step.order.try_into()?;
@@ -529,7 +604,7 @@ impl ApiFlowRepository for PostgresApiFlowRepository {
             .bind(headers)
             .bind(&step.body)
             .bind(extract)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
 
             for (position, assertion) in step.assertions.iter().enumerate() {
@@ -560,14 +635,55 @@ impl ApiFlowRepository for PostgresApiFlowRepository {
                 .bind(step.id.0)
                 .bind(assertion.created_at)
                 .bind(assertion.updated_at)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             }
         }
 
-        tx.commit().await?;
-
         Ok(())
+    }
+}
+
+#[async_trait]
+impl ApiFlowRepository for PostgresApiFlowRepository {
+    async fn save(&self, flow: &ApiFlow) -> RepoResult<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::insert_flow_tx(&self.secret_cipher, &mut tx, flow).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn count_for_tenant(&self, tenant_id: TenantId) -> RepoResult<u64> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM api_flows WHERE tenant_id = $1")
+            .bind(tenant_id.0)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(count.max(0) as u64)
+    }
+
+    async fn save_if_within_quota(
+        &self,
+        flow: &ApiFlow,
+        limit: u32,
+    ) -> RepoResult<ApiFlowQuotaOutcome> {
+        self.save_with_optional_audit(flow, limit, None).await
+    }
+
+    async fn save_with_audit_if_within_quota(
+        &self,
+        flow: &ApiFlow,
+        limit: u32,
+        entry: &AuditLogEntry,
+    ) -> RepoResult<ApiFlowQuotaOutcome> {
+        if entry.tenant_id != Some(flow.tenant_id)
+            || entry.target_id != flow.id.0.to_string()
+            || !matches!(&entry.action, domain::AuditAction::ApiFlowCreated)
+        {
+            return Err("audit entry does not match API flow creation".into());
+        }
+
+        self.save_with_optional_audit(flow, limit, Some(entry))
+            .await
     }
 
     async fn update(&self, flow: &ApiFlow) -> RepoResult<()> {

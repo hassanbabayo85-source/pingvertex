@@ -1,15 +1,18 @@
 use std::{error::Error, fmt, sync::Arc};
 
+use crate::ports::api_flow_repository::{ApiFlowAlreadyExists, ApiFlowQuotaOutcome};
 use chrono::Utc;
 use serde_json::json;
 
 use crate::{
     dto::{CreateApiFlowRequest, ExtractSourceInput},
-    ports::{ApiFlowRepository, AuditLogEntryRepository, IdGenerator, MonitorRepository},
+    errors::ResourceLimitError,
+    ports::{ApiFlowRepository, IdGenerator, MonitorRepository, ResourceLimitResolver},
 };
 use domain::{
-    AuditAction, AuditLogEntry, AuditLogEntryId, ExtractSource,
-    entities::{ApiFlow, ApiFlowStep, Assertion},
+    AuditAction, AuditLogEntry, AuditLogEntryId, ExtractSource, ResourceLimits,
+    entities::{ApiFlow, ApiFlowStep, Assertion, MAX_API_FLOW_MONITORS, MAX_API_FLOW_STEPS},
+    shared::ids::{TenantId, UserId},
     shared::policies::{AuthorizationPolicy, TenantOwned},
     shared::types::{AuthenticatedUser, Permission},
     value_objects::{FlowHeader, FlowStepName, VariableExtraction},
@@ -22,6 +25,13 @@ pub enum CreateApiFlowError {
     Forbidden,
     MonitorNotFound,
     FlowAlreadyExists,
+    /// The tenant has hit `max_api_flow_monitors` or the request
+    /// exceeds `max_api_flow_steps`. Structured so the API can render
+    /// the correct quota id in the response body.
+    ResourceLimitExceeded(ResourceLimitError),
+    /// The use case was constructed without a `ResourceLimitResolver`.
+    /// Matches the pattern of `CreateMonitorError::EntitlementResolverMissing`.
+    EntitlementResolverMissing,
     Other(Box<dyn Error + Send + Sync>),
 }
 
@@ -34,6 +44,10 @@ impl fmt::Display for CreateApiFlowError {
             ),
             Self::MonitorNotFound => write!(f, "monitor not found"),
             Self::FlowAlreadyExists => write!(f, "an api flow already exists for this monitor"),
+            Self::ResourceLimitExceeded(pl) => write!(f, "{pl}"),
+            Self::EntitlementResolverMissing => {
+                write!(f, "resource limit resolver is not configured")
+            }
             Self::Other(err) => write!(f, "{err}"),
         }
     }
@@ -45,6 +59,8 @@ impl Error for CreateApiFlowError {
             Self::Forbidden => None,
             Self::MonitorNotFound => None,
             Self::FlowAlreadyExists => None,
+            Self::ResourceLimitExceeded(_) => None,
+            Self::EntitlementResolverMissing => None,
             Self::Other(err) => Some(err.as_ref()),
         }
     }
@@ -54,7 +70,7 @@ pub struct CreateApiFlowUseCase<R, G, M> {
     repository: R,
     id_generator: G,
     monitor_repository: M,
-    audit_log_entry_repository: Arc<dyn AuditLogEntryRepository>,
+    resource_limit_resolver: Option<Arc<dyn ResourceLimitResolver>>,
 }
 
 impl<R, G, M> CreateApiFlowUseCase<R, G, M>
@@ -63,18 +79,25 @@ where
     G: IdGenerator,
     M: MonitorRepository,
 {
-    pub fn new(
-        repository: R,
-        id_generator: G,
-        monitor_repository: M,
-        audit_log_entry_repository: Arc<dyn AuditLogEntryRepository>,
-    ) -> Self {
+    pub fn new(repository: R, id_generator: G, monitor_repository: M) -> Self {
         Self {
             repository,
             id_generator,
             monitor_repository,
-            audit_log_entry_repository,
+            resource_limit_resolver: None,
         }
+    }
+
+    /// Wires in the resolver that provides `max_api_flow_monitors` and
+    /// `max_api_flow_steps`. Required for `execute` to succeed — mirrors
+    /// the `CreateMonitorUseCase` builder of the same name.
+    #[must_use]
+    pub fn with_resource_limit_resolver(
+        mut self,
+        resolver: Arc<dyn ResourceLimitResolver>,
+    ) -> Self {
+        self.resource_limit_resolver = Some(resolver);
+        self
     }
 
     pub async fn execute(
@@ -110,19 +133,86 @@ where
             return Err(CreateApiFlowError::FlowAlreadyExists);
         }
 
-        self.build_and_save(request, authenticated_user)
+        let user_id = authenticated_user.user_id();
+        let tenant_id = authenticated_user.tenant_context().tenant_id();
+
+        // ── Entitlement snapshot ────────────────────────────────────
+        let entitlements = self.resolve_limits(tenant_id).await?;
+
+        // ── Step quota (checked BEFORE building anything) ───────────
+        // Fail fast on oversized requests so a rejected flow cannot
+        // consume build effort. The domain `MAX_STEPS` ceiling provides
+        // defence-in-depth if a caller bypasses the use case.
+        if (request.steps.len() as u64) > u64::from(entitlements.max_api_flow_steps) {
+            return Err(CreateApiFlowError::ResourceLimitExceeded(
+                ResourceLimitError::new(
+                    MAX_API_FLOW_STEPS,
+                    request.steps.len() as u64,
+                    u64::from(entitlements.max_api_flow_steps),
+                    "reduce_steps_or_increase_limit",
+                ),
+            ));
+        }
+
+        let flow = self
+            .build_flow(request, user_id, tenant_id)
+            .await
+            .map_err(CreateApiFlowError::Other)?;
+
+        // ── Atomic tenant-scoped monitor quota ──────────────────────
+        let audit_entry = Self::build_audit_entry(&flow, user_id);
+
+        match self
+            .repository
+            .save_with_audit_if_within_quota(
+                &flow,
+                entitlements.max_api_flow_monitors,
+                &audit_entry,
+            )
+            .await
+            .map_err(|err| {
+                if err.is::<ApiFlowAlreadyExists>() {
+                    CreateApiFlowError::FlowAlreadyExists
+                } else {
+                    CreateApiFlowError::Other(err)
+                }
+            })? {
+            ApiFlowQuotaOutcome::Saved => {}
+            ApiFlowQuotaOutcome::QuotaExceeded { current } => {
+                return Err(CreateApiFlowError::ResourceLimitExceeded(
+                    ResourceLimitError::new(
+                        MAX_API_FLOW_MONITORS,
+                        current,
+                        u64::from(entitlements.max_api_flow_monitors),
+                        "increase_resource_limit",
+                    ),
+                ));
+            }
+        }
+
+        Ok(flow)
+    }
+
+    async fn resolve_limits(
+        &self,
+        tenant_id: TenantId,
+    ) -> Result<ResourceLimits, CreateApiFlowError> {
+        let resolver = self
+            .resource_limit_resolver
+            .as_ref()
+            .ok_or(CreateApiFlowError::EntitlementResolverMissing)?;
+        resolver
+            .resolve(tenant_id)
             .await
             .map_err(CreateApiFlowError::Other)
     }
 
-    async fn build_and_save(
+    async fn build_flow(
         &self,
         request: CreateApiFlowRequest,
-        authenticated_user: AuthenticatedUser,
+        _user_id: UserId,
+        tenant_id: TenantId,
     ) -> UseCaseResult<ApiFlow> {
-        let user_id = authenticated_user.user_id();
-        let tenant_id = authenticated_user.tenant_context().tenant_id();
-
         let mut steps = Vec::with_capacity(request.steps.len());
 
         for step_input in request.steps {
@@ -196,12 +286,14 @@ where
         let flow = ApiFlow::new(id, request.monitor_id, tenant_id, steps)
             .map_err(Box::<dyn Error + Send + Sync>::from)?;
 
-        self.repository.save(&flow).await?;
+        Ok(flow)
+    }
 
-        let entry = AuditLogEntry {
+    fn build_audit_entry(flow: &ApiFlow, user_id: UserId) -> AuditLogEntry {
+        AuditLogEntry {
             id: AuditLogEntryId::new(),
             actor_user_id: user_id,
-            tenant_id: Some(tenant_id),
+            tenant_id: Some(flow.tenant_id),
             action: AuditAction::ApiFlowCreated,
             target_id: flow.id.0.to_string(),
             metadata: json!({
@@ -209,9 +301,6 @@ where
                 "steps": flow.steps.len(),
             }),
             created_at: Utc::now(),
-        };
-        self.audit_log_entry_repository.create(&entry).await?;
-
-        Ok(flow)
+        }
     }
 }

@@ -238,6 +238,8 @@ impl TokenService for NoopTokenService {
 pub async fn build() -> axum::Router {
     let monitor_repository = InMemoryMonitorRepository::new();
 
+    let flow_audit = InMemoryAuditLogEntryRepository::new();
+
     let app_state = AppState::new(
         monitor_repository.clone(),
         NoopCheckRepository,
@@ -245,11 +247,11 @@ pub async fn build() -> axum::Router {
         NoopIncidentRepository,
         InMemoryNotificationChannelRepository::new(monitor_repository),
         NoopNotificationService::new(),
-        InMemoryApiFlowRepository::new(),
+        InMemoryApiFlowRepository::with_audit_repository(flow_audit.clone()),
         InMemoryProxyCheckJobRepository::new(),
         UuidIdGenerator::new(),
         Arc::new(NoopSecretCipher),
-        InMemoryAuditLogEntryRepository::new(),
+        flow_audit,
     );
 
     let auth_state = AuthState::new(

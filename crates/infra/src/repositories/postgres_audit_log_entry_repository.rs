@@ -19,6 +19,35 @@ pub struct PostgresAuditLogEntryRepository {
 }
 
 impl PostgresAuditLogEntryRepository {
+    /// Inserts an audit record using the caller's PostgreSQL executor.
+    ///
+    /// Passing a transaction's underlying connection allows the audit
+    /// record and its associated resource mutation to commit atomically.
+    pub(crate) async fn insert_with_executor<'e, E>(
+        executor: E,
+        entry: &AuditLogEntry,
+    ) -> RepoResult<()>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+    {
+        let row = AuditLogEntryRow::from_domain(entry);
+        sqlx::query(
+            "INSERT INTO audit_log \
+             (id, actor_user_id, tenant_id, action, target_id, metadata, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(row.id)
+        .bind(row.actor_user_id)
+        .bind(row.tenant_id)
+        .bind(row.action)
+        .bind(row.target_id)
+        .bind(row.metadata)
+        .bind(row.created_at)
+        .execute(executor)
+        .await?;
+        Ok(())
+    }
+
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
@@ -73,22 +102,7 @@ impl AuditLogEntryRow {
 #[async_trait]
 impl AuditLogEntryRepository for PostgresAuditLogEntryRepository {
     async fn create(&self, entry: &AuditLogEntry) -> RepoResult<()> {
-        let row = AuditLogEntryRow::from_domain(entry);
-        sqlx::query(
-            "INSERT INTO audit_log \
-             (id, actor_user_id, tenant_id, action, target_id, metadata, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(row.id)
-        .bind(row.actor_user_id)
-        .bind(row.tenant_id)
-        .bind(row.action)
-        .bind(row.target_id)
-        .bind(row.metadata)
-        .bind(row.created_at)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        Self::insert_with_executor(&self.pool, entry).await
     }
 
     async fn list_by_tenant(&self, tenant_id: TenantId) -> RepoResult<Vec<AuditLogEntry>> {

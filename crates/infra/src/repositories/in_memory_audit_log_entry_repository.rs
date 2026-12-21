@@ -19,6 +19,35 @@ impl InMemoryAuditLogEntryRepository {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Coordinates an infallible resource insertion with audit storage.
+    /// The caller must already hold the resource's write lock.
+    /// Both writes complete before either lock is released.
+    pub(crate) fn insert_with_resource<F>(
+        &self,
+        entry: &AuditLogEntry,
+        insert_resource: F,
+    ) -> Result<(), Box<dyn Error + Send + Sync>>
+    where
+        F: FnOnce(),
+    {
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| std::io::Error::other("in-memory audit storage lock poisoned"))?;
+
+        if entries.iter().any(|existing| existing.id == entry.id) {
+            return Err("duplicate audit entry identifier".into());
+        }
+
+        entries.try_reserve(1)?;
+        let prepared_entry = entry.clone();
+
+        insert_resource();
+        entries.push(prepared_entry);
+
+        Ok(())
+    }
 }
 
 #[async_trait]
