@@ -15,7 +15,7 @@ COPY migrations ./migrations
 
 RUN cargo build --release --locked -p api
 
-FROM debian:13.1-slim
+FROM debian:13.7-slim
 
 # Apply available Debian security updates to inherited runtime packages.
 RUN apt-get update \
