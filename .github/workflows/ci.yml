@@ -171,8 +171,17 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   docker-build:
+    name: Build and scan ${{ matrix.component }}
     runs-on: ubuntu-latest
     needs: [test, api-flow-postgres]
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [api, worker, agent, migrate]
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -180,56 +189,41 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build API image
+      - name: Build container image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile.api
+          file: Dockerfile.${{ matrix.component }}
           push: false
-          tags: pingvertex-api:ci
+          load: true
+          tags: pingvertex-${{ matrix.component }}:ci
 
-      - name: Build worker image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.worker
-          push: false
-          tags: pingvertex-worker:ci
+      - name: Verify image is available locally
+        run: |
+          docker image inspect \
+            "pingvertex-${{ matrix.component }}:ci" \
+            --format '{{.Id}}'
 
-      - name: Build agent image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.agent
-          push: false
-          tags: pingvertex-agent:ci
-
-      - name: Build migrate image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile.migrate
-          push: false
-          tags: pingvertex-migrate:ci
-
-  container-scan:
-    runs-on: ubuntu-latest
-    needs: docker-build
-    strategy:
-      matrix:
-        image:
-          - pingvertex-api:ci
-          - pingvertex-worker:ci
-          - pingvertex-agent:ci
-          - pingvertex-migrate:ci
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Verify runtime-only files are not embedded
+        if: matrix.component == 'api' || matrix.component == 'agent'
+        run: |
+          docker run --rm --network none \
+            --entrypoint sh \
+            "pingvertex-${{ matrix.component }}:ci" \
+            -eu -c '
+              test ! -e /app/certs/ca/ca-cert.pem
+              test ! -e /app/certs/api/server-cert.pem
+              test ! -e /app/certs/api/server-key.pem
+              test ! -e /app/certs/agents/agent-us-east-1/client-cert.pem
+              test ! -e /app/certs/agents/agent-us-east-1/client-key.pem
+              test ! -e /app/data/geoip/GeoLite2-Country.mmdb
+            '
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: ${{ matrix.image }}
+          scan-type: 'image'
+          image-ref: pingvertex-${{ matrix.component }}:ci
           format: 'table'
           exit-code: '1'
           ignore-unfixed: true
@@ -247,13 +241,89 @@ jobs:
       - name: Install cargo-cyclonedx
         run: cargo install cargo-cyclonedx --locked
 
+      - name: Validate committed dependency resolution
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
       - name: Generate SBOM
-        run: cargo cyclonedx --all --format json
+        run: |
+          cargo cyclonedx --all --format json \
+            --override-filename pingvertex-sbom
+
+          git diff --exit-code -- Cargo.lock
+
+      - name: Validate and collect workspace SBOM files
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          import shutil
+          import subprocess
+
+          metadata = json.loads(
+              subprocess.check_output(
+                  [
+                      "cargo", "metadata",
+                      "--locked",
+                      "--no-deps",
+                      "--format-version", "1",
+                  ],
+                  text=True,
+              )
+          )
+
+          members = set(metadata["workspace_members"])
+          packages = [
+              package
+              for package in metadata["packages"]
+              if package["id"] in members
+          ]
+
+          if not packages:
+              raise SystemExit("No workspace packages found.")
+
+          output = Path("sbom-artifacts")
+          output.mkdir(exist_ok=False)
+
+          for package in packages:
+              directory = Path(package["manifest_path"]).parent
+              files = sorted(
+                  directory.glob("pingvertex-sbom*.json")
+              )
+
+              if len(files) != 1:
+                  raise SystemExit(
+                      f"Expected one SBOM for {package['name']}, "
+                      f"found {len(files)}"
+                  )
+
+              source = files[0]
+              document = json.loads(
+                  source.read_text(encoding="utf-8")
+              )
+
+              if document.get("bomFormat") != "CycloneDX":
+                  raise SystemExit(
+                      f"Invalid CycloneDX document: {source}"
+                  )
+
+              if not document.get("specVersion"):
+                  raise SystemExit(
+                      f"Missing SBOM specification version: {source}"
+                  )
+
+              destination = output / (
+                  package["name"] + ".cdx.json"
+              )
+
+              shutil.copyfile(source, destination)
+              print(f"Verified SBOM: {destination}")
+
+          print(f"Total verified SBOM files: {len(packages)}")
+          PYTHON
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@v4
         with:
           name: sbom
-          path: |
-            **/cyclonedx.json
-            **/cyclonedx.json.json
+          path: sbom-artifacts/*.cdx.json
+          if-no-files-found: error
