@@ -4,8 +4,8 @@ use std::sync::{Arc, RwLock};
 use application::ports::MonitorRepository;
 use application::ports::monitor_repository::QuotaCheckOutcome;
 use async_trait::async_trait;
-use domain::{Monitor, MonitorKind};
 use domain::shared::ids::{MonitorId, TenantId, UserId};
+use domain::{Monitor, MonitorKind};
 
 /// Simple in-memory repository for development and tests.
 #[derive(Debug, Clone, Default)]
@@ -209,8 +209,7 @@ impl MonitorRepository for InMemoryMonitorRepository {
         let current_count = monitors
             .values()
             .filter(|existing| {
-                existing.tenant_id == tenant_id
-                    && existing.kind != MonitorKind::Heartbeat
+                existing.tenant_id == tenant_id && existing.kind != MonitorKind::Heartbeat
             })
             .count() as u32;
 
@@ -233,8 +232,7 @@ impl MonitorRepository for InMemoryMonitorRepository {
         let current_count = monitors
             .values()
             .filter(|existing| {
-                existing.tenant_id == tenant_id
-                    && existing.kind == MonitorKind::Heartbeat
+                existing.tenant_id == tenant_id && existing.kind == MonitorKind::Heartbeat
             })
             .count() as u32;
 

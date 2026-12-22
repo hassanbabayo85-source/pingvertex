@@ -192,7 +192,6 @@ async fn missing_entitlement_resolver_fails_closed() {
     matches!(err, CreateMonitorError::EntitlementResolverMissing);
 }
 
-
 // ─────────────────────────────────────────────────────────────────────
 // Batch B-1 — Heartbeat quota (brief §4.A). Free tier has
 // max_uptime_monitors=20 and max_heartbeat_monitors=5. Heartbeat

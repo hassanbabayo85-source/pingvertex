@@ -2,16 +2,16 @@ use application::ports::{MonitorRepository, SchedulingRepository, TenantReposito
 use application::use_cases::ReconcileMonitorEntitlementsUseCase;
 use application::use_cases::TenantReconciliationResult;
 use chrono::Utc;
+use domain::ResourceLimits;
 use domain::shared::ids::{MonitorId, TenantId, UserId};
 use domain::{MonitorBuilder, MonitorKind};
+use infra::repositories::InMemoryResourceLimitResolver;
 use infra::repositories::postgres_monitor_repository::PostgresMonitorRepository;
 use infra::repositories::postgres_scheduling_repository::PostgresSchedulingRepository;
 use infra::repositories::postgres_tenant_repository::PostgresTenantRepository;
-use infra::repositories::InMemoryResourceLimitResolver;
-use domain::ResourceLimits;
 use serial_test::serial;
-use std::sync::Arc;
 use sqlx::PgPool;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -199,11 +199,7 @@ async fn insert_monitor_at(
 /// Creates a tenant with `count` monitors, deterministically ordered so
 /// that `returned_ids[0]` is the oldest and `returned_ids[count-1]` is
 /// the newest (1-second spacing), then runs reconciliation with `limit`.
-async fn setup_over_limit_tenant(
-    pool: &PgPool,
-    count: usize,
-    limit: u32,
-) -> (TenantId, Vec<Uuid>) {
+async fn setup_over_limit_tenant(pool: &PgPool, count: usize, limit: u32) -> (TenantId, Vec<Uuid>) {
     let user_id = UserId::new();
     insert_test_user(pool, user_id).await;
     let tenant = domain::Tenant::new(TenantId::new(), "Over Limit Co", user_id).unwrap();

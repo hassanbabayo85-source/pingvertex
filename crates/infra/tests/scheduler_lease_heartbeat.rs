@@ -255,7 +255,12 @@ async fn claim_claims_enabled_non_suspended_monitor() {
 
     let repo = PostgresSchedulingRepository::new(pool.clone());
     let claims = repo
-        .claim_due_monitors(10, Uuid::new_v4(), Duration::from_secs(60), chrono::Utc::now())
+        .claim_due_monitors(
+            10,
+            Uuid::new_v4(),
+            Duration::from_secs(60),
+            chrono::Utc::now(),
+        )
         .await
         .unwrap();
 
@@ -283,7 +288,12 @@ async fn claim_skips_manually_disabled_monitor() {
 
     let repo = PostgresSchedulingRepository::new(pool.clone());
     let claims = repo
-        .claim_due_monitors(10, Uuid::new_v4(), Duration::from_secs(60), chrono::Utc::now())
+        .claim_due_monitors(
+            10,
+            Uuid::new_v4(),
+            Duration::from_secs(60),
+            chrono::Utc::now(),
+        )
         .await
         .unwrap();
 
@@ -312,7 +322,12 @@ async fn claim_skips_resource_limit_suspended_monitor() {
 
     let repo = PostgresSchedulingRepository::new(pool.clone());
     let claims = repo
-        .claim_due_monitors(10, Uuid::new_v4(), Duration::from_secs(60), chrono::Utc::now())
+        .claim_due_monitors(
+            10,
+            Uuid::new_v4(),
+            Duration::from_secs(60),
+            chrono::Utc::now(),
+        )
         .await
         .unwrap();
 
@@ -353,7 +368,10 @@ async fn concurrent_workers_cannot_double_claim() {
     let mut winners = 0usize;
     for handle in handles {
         let claims = handle.await.unwrap();
-        winners += claims.iter().filter(|c| c.monitor.id.0 == monitor_id).count();
+        winners += claims
+            .iter()
+            .filter(|c| c.monitor.id.0 == monitor_id)
+            .count();
     }
     assert_eq!(
         winners, 1,
@@ -374,7 +392,8 @@ async fn active_lease_survives_suspension_and_blocks_further_claims() {
 
     let user_id = Uuid::new_v4();
     let tenant_id = common::insert_user(&pool, domain::UserId(user_id)).await;
-    let monitor_id = insert_due_monitor(&pool, "active-lease-suspended", user_id, tenant_id.0).await;
+    let monitor_id =
+        insert_due_monitor(&pool, "active-lease-suspended", user_id, tenant_id.0).await;
 
     let repo = PostgresSchedulingRepository::new(pool.clone());
     let owner = Uuid::new_v4();

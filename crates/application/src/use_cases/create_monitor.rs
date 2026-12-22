@@ -238,11 +238,7 @@ where
                 MAX_UPTIME_MONITORS,
                 u64::from(entitlements.max_uptime_monitors),
                 self.repository
-                    .save_if_within_quota(
-                        &monitor,
-                        tenant_id,
-                        entitlements.max_uptime_monitors,
-                    )
+                    .save_if_within_quota(&monitor, tenant_id, entitlements.max_uptime_monitors)
                     .await
                     .map_err(CreateMonitorError::Other)?,
             )

@@ -18,10 +18,7 @@ use serial_test::serial;
 
 mod common;
 
-async fn insert_heartbeat_fixture(
-    pool: &sqlx::PgPool,
-    name: &str,
-) -> (domain::Monitor, TenantId) {
+async fn insert_heartbeat_fixture(pool: &sqlx::PgPool, name: &str) -> (domain::Monitor, TenantId) {
     let mut m = common::sample_monitor(pool, name, "http://example.com").await;
     m.kind = MonitorKind::Heartbeat;
     m.heartbeat_token = Some(HeartbeatToken::generate());
@@ -53,10 +50,7 @@ async fn uptime_quota_does_not_count_heartbeat_monitors() {
     for i in 0..3 {
         let m = common::sample_monitor(&pool, &format!("up-{i}"), "http://example.com").await;
         let m = domain::Monitor { tenant_id, ..m };
-        let outcome = repo
-            .save_if_within_quota(&m, tenant_id, 3)
-            .await
-            .unwrap();
+        let outcome = repo.save_if_within_quota(&m, tenant_id, 3).await.unwrap();
         assert_eq!(
             outcome,
             application::ports::QuotaCheckOutcome::Saved,
@@ -67,10 +61,7 @@ async fn uptime_quota_does_not_count_heartbeat_monitors() {
     // 4th uptime must fail (limit=3).
     let m = common::sample_monitor(&pool, "up-4", "http://example.com").await;
     let m = domain::Monitor { tenant_id, ..m };
-    let outcome = repo
-        .save_if_within_quota(&m, tenant_id, 3)
-        .await
-        .unwrap();
+    let outcome = repo.save_if_within_quota(&m, tenant_id, 3).await.unwrap();
     assert_eq!(
         outcome,
         application::ports::QuotaCheckOutcome::QuotaExceeded,

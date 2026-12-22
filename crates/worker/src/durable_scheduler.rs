@@ -6,9 +6,7 @@ use std::{
 
 use rand::{Rng, rng};
 
-use application::ports::{
-    ResourceLimitResolver, SchedulingRepository, TenantRepository,
-};
+use application::ports::{ResourceLimitResolver, SchedulingRepository, TenantRepository};
 use async_trait::async_trait;
 use chrono::Utc;
 use domain::{Monitor, TenantStatus};
