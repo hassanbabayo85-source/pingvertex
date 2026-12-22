@@ -17,7 +17,10 @@ RUN cargo build --release --locked -p api
 
 FROM debian:13.1-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Apply available Debian security updates to inherited runtime packages.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
     ca-certificates \
     libssl3 \
     curl \
