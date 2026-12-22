@@ -980,3 +980,355 @@ async fn postgres_successful_creation_persists_exactly_one_audit_entry() {
         "successful creation must consume exactly one quota slot"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires dedicated migrated PostgreSQL quota test database"]
+async fn postgres_audit_failure_preserves_original_flow_update() {
+    use application::commands::UpdateApiFlow;
+    use application::dto::ApiFlowStepInput;
+    use application::use_cases::UpdateApiFlowUseCase;
+    use domain::shared::types::{AuthenticatedUser, Role, TenantContext};
+    use infra::InMemoryResourceLimitResolver;
+
+    async fn snapshot(pool: &PgPool, flow_id: Uuid) -> serde_json::Value {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object(
+                'flow', to_jsonb(f),
+                'steps', (
+                    SELECT COALESCE(
+                        jsonb_agg(to_jsonb(s) ORDER BY s.id), '[]'::jsonb
+                    )
+                    FROM api_flow_steps s
+                    WHERE s.api_flow_id = f.id
+                ),
+                'assertions', (
+                    SELECT COALESCE(
+                        jsonb_agg(to_jsonb(a) ORDER BY a.id), '[]'::jsonb
+                    )
+                    FROM monitor_assertions a
+                    JOIN api_flow_steps s ON s.id = a.api_flow_step_id
+                    WHERE s.api_flow_id = f.id
+                )
+            )
+            FROM api_flows f WHERE f.id = $1",
+        )
+        .bind(flow_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    let fixture = Fixture::new().await;
+    let original = fixture.flow().await;
+    fixture.flows.save(&original).await.unwrap();
+
+    let before = snapshot(&fixture.pool, original.id.0).await;
+
+    let audit_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE tenant_id = $1")
+            .bind(fixture.tenant.0)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+
+    let missing_actor = UserId(Uuid::new_v4());
+    let actor_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+            .bind(missing_actor.0)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+    assert!(!actor_exists);
+
+    let authenticated = AuthenticatedUser::new(
+        missing_actor,
+        Role::Owner,
+        TenantContext::with_actor(fixture.tenant, missing_actor),
+    );
+
+    let update = UpdateApiFlowUseCase::new(
+        fixture.flows.clone(),
+        PostgresMonitorRepository::new(fixture.pool.clone()),
+    )
+    .with_resource_limit_resolver(Arc::new(InMemoryResourceLimitResolver::default_enterprise()));
+
+    let error = update
+        .execute(
+            UpdateApiFlow {
+                id: original.id,
+                monitor_id: original.monitor_id,
+                steps: vec![ApiFlowStepInput {
+                    order: 1,
+                    name: "Replacement that must roll back".into(),
+                    method: HttpMethod::Get,
+                    url_template: "https://example.com/rejected-update".into(),
+                    headers: vec![],
+                    body: None,
+                    extract: vec![],
+                    assertions: vec![],
+                }],
+            },
+            authenticated,
+        )
+        .await
+        .expect_err("audit failure must reject update");
+
+    let database_error = error
+        .downcast_ref::<sqlx::Error>()
+        .expect("original SQLx error must remain accessible")
+        .as_database_error()
+        .expect("expected an audit constraint violation");
+
+    assert_eq!(database_error.code().as_deref(), Some("23503"));
+    assert_eq!(
+        database_error.constraint(),
+        Some("audit_log_actor_user_id_fkey")
+    );
+
+    let after = snapshot(&fixture.pool, original.id.0).await;
+
+    let audit_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE tenant_id = $1")
+            .bind(fixture.tenant.0)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+
+    println!(
+        "Original stored step count: {}",
+        before["steps"].as_array().unwrap().len()
+    );
+    println!(
+        "Stored step count after audit failure: {}",
+        after["steps"].as_array().unwrap().len()
+    );
+    println!("Audit count before: {audit_before}");
+    println!("Audit count after: {audit_after}");
+    println!("Original stored flow preserved: {}", before == after);
+
+    assert_eq!(
+        before, after,
+        "audit failure must preserve the original flow and child rows"
+    );
+    assert_eq!(audit_before, audit_after);
+    assert_eq!(fixture.count().await, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated migrated PostgreSQL quota test database"]
+async fn postgres_successful_update_persists_one_audit_and_preserves_secret() {
+    use application::commands::UpdateApiFlow;
+    use application::dto::{ApiFlowStepInput, FlowHeaderInput};
+    use application::use_cases::UpdateApiFlowUseCase;
+    use domain::shared::types::{AuthenticatedUser, Role, TenantContext};
+    use infra::InMemoryResourceLimitResolver;
+
+    let fixture = Fixture::new().await;
+    let original = fixture.flow().await;
+    fixture.flows.save(&original).await.unwrap();
+
+    let before = fixture
+        .flows
+        .find_by_id(original.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let authenticated = AuthenticatedUser::new(
+        fixture.user,
+        Role::Owner,
+        TenantContext::with_actor(fixture.tenant, fixture.user),
+    );
+
+    let updated = UpdateApiFlowUseCase::new(
+        fixture.flows.clone(),
+        PostgresMonitorRepository::new(fixture.pool.clone()),
+    )
+    .with_resource_limit_resolver(Arc::new(InMemoryResourceLimitResolver::default_enterprise()))
+    .execute(
+        UpdateApiFlow {
+            id: original.id,
+            monitor_id: original.monitor_id,
+            steps: vec![ApiFlowStepInput {
+                order: 1,
+                name: "Updated health check".into(),
+                method: HttpMethod::Get,
+                url_template: "https://example.com/updated-health".into(),
+                headers: vec![FlowHeaderInput {
+                    name: "Authorization".into(),
+                    value: "***REDACTED***".into(),
+                    secret: true,
+                }],
+                body: None,
+                extract: vec![],
+                assertions: vec![],
+            }],
+        },
+        authenticated,
+    )
+    .await
+    .expect("valid audited update must succeed")
+    .expect("existing flow must be found");
+
+    assert_eq!(updated.id, original.id);
+    assert_eq!(updated.steps().len(), 1);
+
+    let stored = fixture
+        .flows
+        .find_by_id(original.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(stored.monitor_id, original.monitor_id);
+    assert_eq!(stored.tenant_id, fixture.tenant);
+    assert_eq!(stored.created_at, before.created_at);
+    assert_eq!(stored.steps().len(), 1);
+    assert_eq!(
+        stored.steps()[0].url_template,
+        "https://example.com/updated-health"
+    );
+    assert_eq!(stored.steps()[0].headers[0].value(), TEST_SECRET);
+    assert_eq!(fixture.count().await, 1);
+
+    let audits: Vec<(Uuid, Option<Uuid>, String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT actor_user_id, tenant_id, action, target_id, metadata
+             FROM audit_log
+             WHERE tenant_id = $1",
+    )
+    .bind(fixture.tenant.0)
+    .fetch_all(&fixture.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(audits.len(), 1);
+    let (actor, tenant, action, target, metadata) = &audits[0];
+    assert_eq!(*actor, fixture.user.0);
+    assert_eq!(*tenant, Some(fixture.tenant.0));
+    assert_eq!(action, "ApiFlowUpdated");
+    assert_eq!(target, &original.id.0.to_string());
+    assert_eq!(metadata["monitor_id"], original.monitor_id.0.to_string());
+    assert_eq!(metadata["steps"], 1);
+
+    let raw_headers: serde_json::Value =
+        sqlx::query_scalar("SELECT headers FROM api_flow_steps WHERE api_flow_id = $1")
+            .bind(original.id.0)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+
+    assert!(
+        !raw_headers.to_string().contains(TEST_SECRET),
+        "secret must remain encrypted in PostgreSQL"
+    );
+    assert!(
+        !raw_headers.to_string().contains("***REDACTED***"),
+        "redaction marker must not replace the original secret"
+    );
+
+    println!("Updated flow step count: {}", stored.steps().len());
+    println!("Persisted update audits: {}", audits.len());
+    println!("Original secret preserved and encrypted at rest.");
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated migrated PostgreSQL quota test database"]
+async fn postgres_audited_update_rejects_missing_or_mismatched_flow() {
+    use chrono::Utc;
+    use domain::{AuditAction, AuditLogEntry, AuditLogEntryId};
+    use serde_json::json;
+
+    async fn snapshot(pool: &PgPool, flow_id: Uuid) -> serde_json::Value {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object(
+                'flow', to_jsonb(f),
+                'steps', (
+                    SELECT COALESCE(
+                        jsonb_agg(to_jsonb(s) ORDER BY s.id), '[]'::jsonb
+                    )
+                    FROM api_flow_steps s WHERE s.api_flow_id = f.id
+                ),
+                'assertions', (
+                    SELECT COALESCE(
+                        jsonb_agg(to_jsonb(a) ORDER BY a.id), '[]'::jsonb
+                    )
+                    FROM monitor_assertions a
+                    JOIN api_flow_steps s ON s.id = a.api_flow_step_id
+                    WHERE s.api_flow_id = f.id
+                )
+            ) FROM api_flows f WHERE f.id = $1",
+        )
+        .bind(flow_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    let fixture = Fixture::new().await;
+    let original = fixture.flow().await;
+    fixture.flows.save(&original).await.unwrap();
+    let before = snapshot(&fixture.pool, original.id.0).await;
+
+    let mut missing = original.clone();
+    missing.id = ApiFlowId::new();
+    let missing_id = missing.id;
+
+    let mut wrong_tenant = original.clone();
+    wrong_tenant.tenant_id = TenantId::new();
+
+    let mut wrong_monitor = original.clone();
+    wrong_monitor.monitor_id = MonitorId::new();
+
+    for (label, mut candidate) in [
+        ("missing flow", missing),
+        ("wrong tenant", wrong_tenant),
+        ("wrong monitor", wrong_monitor),
+    ] {
+        candidate.steps[0].url_template = "https://example.com/must-not-persist".into();
+        candidate.updated_at = Utc::now();
+
+        let entry = AuditLogEntry {
+            id: AuditLogEntryId::new(),
+            actor_user_id: fixture.user,
+            tenant_id: Some(candidate.tenant_id),
+            action: AuditAction::ApiFlowUpdated,
+            target_id: candidate.id.0.to_string(),
+            metadata: json!({"case": label}),
+            created_at: Utc::now(),
+        };
+
+        assert!(
+            !fixture
+                .flows
+                .update_with_audit(&candidate, &entry)
+                .await
+                .unwrap(),
+            "{label} must return false"
+        );
+
+        assert_eq!(
+            snapshot(&fixture.pool, original.id.0).await,
+            before,
+            "{label} must preserve all original stored rows"
+        );
+
+        let audit_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE id = $1")
+            .bind(entry.id.0)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+
+        assert_eq!(audit_count, 0, "{label} must not create an audit");
+        assert_eq!(fixture.count().await, 1);
+    }
+
+    assert!(
+        fixture
+            .flows
+            .find_by_id(missing_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "an update must not create a missing flow"
+    );
+}

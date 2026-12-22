@@ -47,6 +47,12 @@ pub trait ApiFlowRepository: Send + Sync {
 
     async fn update(&self, flow: &ApiFlow) -> RepoResult<()>;
 
+    /// Updates an existing flow and records its audit atomically.
+    /// Matches the flow ID, tenant and monitor without creating a flow.
+    /// Returns false when no matching flow exists.
+    /// Failure must preserve the original flow, children and audit history.
+    async fn update_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool>;
+
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool>;
 
     /// SECURITY (P0): tenant-scoped delete — deletes only if the
@@ -104,6 +110,10 @@ where
 
     async fn update(&self, flow: &ApiFlow) -> RepoResult<()> {
         (**self).update(flow).await
+    }
+
+    async fn update_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool> {
+        (**self).update_with_audit(flow, entry).await
     }
 
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool> {

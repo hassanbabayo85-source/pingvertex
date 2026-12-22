@@ -46,7 +46,6 @@ pub async fn update_api_flow(
     let use_case = UpdateApiFlowUseCase::new(
         state.api_flow_repository.clone(),
         state.monitor_repository.clone(),
-        state.audit_log_entry_repository.clone(),
     )
     .with_resource_limit_resolver(state.resource_limit_resolver.clone());
 

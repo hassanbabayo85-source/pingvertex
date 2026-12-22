@@ -94,6 +94,43 @@ impl ApiFlowRepository for InMemoryApiFlowRepository {
         Ok(())
     }
 
+    async fn update_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool> {
+        if entry.tenant_id != Some(flow.tenant_id)
+            || entry.target_id != flow.id.0.to_string()
+            || !matches!(&entry.action, domain::AuditAction::ApiFlowUpdated)
+        {
+            return Err("audit entry does not match API flow update".into());
+        }
+
+        let audit = self.audit.as_ref().ok_or_else(|| {
+            std::io::Error::other("in-memory API flow audit repository is not configured")
+        })?;
+
+        let mut flows = self
+            .flows
+            .write()
+            .map_err(|_| std::io::Error::other("in-memory API flow lock poisoned"))?;
+
+        let Some(stored) = flows.get_mut(&flow.id) else {
+            return Ok(false);
+        };
+
+        if stored.tenant_id != flow.tenant_id || stored.monitor_id != flow.monitor_id {
+            return Ok(false);
+        }
+
+        let mut prepared = flow.clone();
+        prepared.created_at = stored.created_at;
+
+        // Match creation's lock order, flow storage then audit storage.
+        // All fallible audit preparation completes before replacing the flow.
+        audit.insert_with_resource(entry, || {
+            *stored = prepared;
+        })?;
+
+        Ok(true)
+    }
+
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool> {
         Ok(self.flows.write().unwrap().remove(&id).is_some())
     }

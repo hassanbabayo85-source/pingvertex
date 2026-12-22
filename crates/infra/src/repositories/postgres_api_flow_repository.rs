@@ -542,6 +542,123 @@ impl PostgresApiFlowRepository {
         Ok(ApiFlowQuotaOutcome::Saved)
     }
 
+    /// Updates an existing tenant-owned flow and optionally records
+    /// its audit entry in the same transaction.
+    /// Returns false when the matching flow no longer exists.
+    async fn update_with_optional_audit(
+        &self,
+        flow: &ApiFlow,
+        audit_entry: Option<&AuditLogEntry>,
+    ) -> RepoResult<bool> {
+        let mut tx = self.pool.begin().await?;
+
+        let result = sqlx::query(
+            r#"
+            UPDATE api_flows
+            SET updated_at = $1
+            WHERE id = $2 AND tenant_id = $3 AND monitor_id = $4
+            "#,
+        )
+        .bind(flow.updated_at)
+        .bind(flow.id.0)
+        .bind(flow.tenant_id.0)
+        .bind(flow.monitor_id.0)
+        .execute(&mut *tx)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+
+        // Cascades: deleting a step also deletes its monitor_assertions rows
+        // via `monitor_assertions.api_flow_step_id ... ON DELETE CASCADE`
+        // (migration 0014), so old assertions are cleaned up for free.
+        sqlx::query(
+            r#"
+            DELETE FROM api_flow_steps
+            WHERE api_flow_id = $1
+            "#,
+        )
+        .bind(flow.id.0)
+        .execute(&mut *tx)
+        .await?;
+
+        for step in flow.steps() {
+            let persisted = encode_headers(&*self.secret_cipher, &step.headers)?;
+            let headers = serde_json::to_value(&persisted)?;
+            let extract = serde_json::to_value(&step.extract)?;
+            let order: i16 = step.order.try_into()?;
+
+            sqlx::query(
+                r#"
+                INSERT INTO api_flow_steps (
+                    id,
+                    api_flow_id,
+                    "order",
+                    name,
+                    method,
+                    url_template,
+                    headers,
+                    body,
+                    extract
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                "#,
+            )
+            .bind(step.id.0)
+            .bind(flow.id.0)
+            .bind(order)
+            .bind(step.name.as_str())
+            .bind(method_to_db(step.method))
+            .bind(&step.url_template)
+            .bind(headers)
+            .bind(&step.body)
+            .bind(extract)
+            .execute(&mut *tx)
+            .await?;
+
+            for (position, assertion) in step.assertions.iter().enumerate() {
+                sqlx::query(
+                    r#"
+                    INSERT INTO monitor_assertions (
+                        id,
+                        monitor_id,
+                        position,
+                        response_part,
+                        operator,
+                        target,
+                        expected_value,
+                        api_flow_step_id,
+                        created_at,
+                        updated_at
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                    "#,
+                )
+                .bind(assertion.id.0)
+                .bind(flow.monitor_id.0)
+                .bind(position as i32)
+                .bind(response_part_to_db(&assertion.response_part))
+                .bind(operator_to_db(&assertion.operator))
+                .bind(&assertion.target)
+                .bind(&assertion.expected_value)
+                .bind(step.id.0)
+                .bind(assertion.created_at)
+                .bind(assertion.updated_at)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        if let Some(entry) = audit_entry {
+            PostgresAuditLogEntryRepository::insert_with_executor(&mut *tx, entry).await?;
+        }
+
+        tx.commit().await?;
+
+        Ok(true)
+    }
+
     async fn insert_flow_tx(
         secret_cipher: &Arc<dyn SecretCipher>,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -687,103 +804,21 @@ impl ApiFlowRepository for PostgresApiFlowRepository {
     }
 
     async fn update(&self, flow: &ApiFlow) -> RepoResult<()> {
-        let mut tx = self.pool.begin().await?;
+        if !self.update_with_optional_audit(flow, None).await? {
+            return Err("API flow not found for tenant and monitor".into());
+        }
+        Ok(())
+    }
 
-        sqlx::query(
-            r#"
-            UPDATE api_flows
-            SET updated_at = $1
-            WHERE id = $2
-            "#,
-        )
-        .bind(flow.updated_at)
-        .bind(flow.id.0)
-        .execute(&mut *tx)
-        .await?;
-
-        // Cascades: deleting a step also deletes its monitor_assertions rows
-        // via `monitor_assertions.api_flow_step_id ... ON DELETE CASCADE`
-        // (migration 0014), so old assertions are cleaned up for free.
-        sqlx::query(
-            r#"
-            DELETE FROM api_flow_steps
-            WHERE api_flow_id = $1
-            "#,
-        )
-        .bind(flow.id.0)
-        .execute(&mut *tx)
-        .await?;
-
-        for step in flow.steps() {
-            let persisted = encode_headers(&*self.secret_cipher, &step.headers)?;
-            let headers = serde_json::to_value(&persisted)?;
-            let extract = serde_json::to_value(&step.extract)?;
-            let order: i16 = step.order.try_into()?;
-
-            sqlx::query(
-                r#"
-                INSERT INTO api_flow_steps (
-                    id,
-                    api_flow_id,
-                    "order",
-                    name,
-                    method,
-                    url_template,
-                    headers,
-                    body,
-                    extract
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                "#,
-            )
-            .bind(step.id.0)
-            .bind(flow.id.0)
-            .bind(order)
-            .bind(step.name.as_str())
-            .bind(method_to_db(step.method))
-            .bind(&step.url_template)
-            .bind(headers)
-            .bind(&step.body)
-            .bind(extract)
-            .execute(&mut *tx)
-            .await?;
-
-            for (position, assertion) in step.assertions.iter().enumerate() {
-                sqlx::query(
-                    r#"
-                    INSERT INTO monitor_assertions (
-                        id,
-                        monitor_id,
-                        position,
-                        response_part,
-                        operator,
-                        target,
-                        expected_value,
-                        api_flow_step_id,
-                        created_at,
-                        updated_at
-                    )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                    "#,
-                )
-                .bind(assertion.id.0)
-                .bind(flow.monitor_id.0)
-                .bind(position as i32)
-                .bind(response_part_to_db(&assertion.response_part))
-                .bind(operator_to_db(&assertion.operator))
-                .bind(&assertion.target)
-                .bind(&assertion.expected_value)
-                .bind(step.id.0)
-                .bind(assertion.created_at)
-                .bind(assertion.updated_at)
-                .execute(&mut *tx)
-                .await?;
-            }
+    async fn update_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool> {
+        if entry.tenant_id != Some(flow.tenant_id)
+            || entry.target_id != flow.id.0.to_string()
+            || !matches!(&entry.action, domain::AuditAction::ApiFlowUpdated)
+        {
+            return Err("audit entry does not match API flow update".into());
         }
 
-        tx.commit().await?;
-
-        Ok(())
+        self.update_with_optional_audit(flow, Some(entry)).await
     }
 
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool> {

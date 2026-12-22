@@ -682,3 +682,164 @@ async fn audit_failure_preserves_flow_storage_and_allows_retry() {
     assert_eq!(retried_flow.monitor_id, second_flow.monitor_id);
     assert_eq!(retried_flow.tenant_id, tenant);
 }
+
+#[tokio::test]
+async fn update_audit_failure_preserves_original_flow_and_allows_retry() {
+    use application::ports::AuditLogEntryRepository;
+    use chrono::Utc;
+    use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, UserId};
+    use infra::InMemoryAuditLogEntryRepository;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let audit = InMemoryAuditLogEntryRepository::new();
+    let repo = InMemoryApiFlowRepository::with_audit_repository(audit.clone());
+    let tenant = TenantId::new();
+    let original = make_flow(tenant);
+    repo.save(&original).await.unwrap();
+
+    let existing_entry = AuditLogEntry {
+        id: AuditLogEntryId::new(),
+        actor_user_id: UserId(Uuid::new_v4()),
+        tenant_id: Some(tenant),
+        action: AuditAction::ApiFlowUpdated,
+        target_id: original.id.0.to_string(),
+        metadata: json!({"reason": "existing audit history"}),
+        created_at: Utc::now(),
+    };
+    audit.create(&existing_entry).await.unwrap();
+
+    let mut replacement = original.clone();
+    replacement.steps[0].url_template = "https://example.com/updated-in-memory".into();
+    replacement.updated_at = Utc::now();
+
+    let conflicting_entry = AuditLogEntry {
+        metadata: json!({
+            "monitor_id": original.monitor_id.0.to_string(),
+            "steps": replacement.steps().len(),
+        }),
+        ..existing_entry.clone()
+    };
+
+    let before_audit = audit.list_by_tenant(tenant).await.unwrap();
+
+    let error = repo
+        .update_with_audit(&replacement, &conflicting_entry)
+        .await
+        .expect_err("duplicate audit identifier must reject update");
+
+    assert_eq!(error.to_string(), "duplicate audit entry identifier");
+
+    let preserved = repo.find_by_id(original.id).await.unwrap().unwrap();
+    assert_eq!(preserved.id, original.id);
+    assert_eq!(preserved.monitor_id, original.monitor_id);
+    assert_eq!(preserved.tenant_id, original.tenant_id);
+    assert_eq!(preserved.created_at, original.created_at);
+    assert_eq!(preserved.updated_at, original.updated_at);
+    assert_eq!(
+        preserved.steps()[0].url_template,
+        original.steps()[0].url_template
+    );
+    assert_eq!(audit.list_by_tenant(tenant).await.unwrap(), before_audit);
+    assert_eq!(repo.count_for_tenant(tenant).await.unwrap(), 1);
+
+    let retry_entry = AuditLogEntry {
+        id: AuditLogEntryId::new(),
+        ..conflicting_entry
+    };
+
+    assert!(
+        repo.update_with_audit(&replacement, &retry_entry)
+            .await
+            .expect("retry with a fresh audit identifier must succeed")
+    );
+
+    let stored = repo.find_by_id(original.id).await.unwrap().unwrap();
+    assert_eq!(
+        stored.steps()[0].url_template,
+        replacement.steps()[0].url_template
+    );
+    assert_eq!(stored.created_at, original.created_at);
+    assert_eq!(stored.updated_at, replacement.updated_at);
+    assert_eq!(repo.count_for_tenant(tenant).await.unwrap(), 1);
+
+    let final_audit = audit.list_by_tenant(tenant).await.unwrap();
+    assert_eq!(final_audit.len(), before_audit.len() + 1);
+    assert!(final_audit.contains(&existing_entry));
+    assert!(final_audit.contains(&retry_entry));
+
+    println!("Audit failure preserved the original flow and audit history.");
+    println!("Retry persisted the update and exactly one additional audit.");
+}
+
+#[tokio::test]
+async fn audited_update_rejects_missing_or_mismatched_flow() {
+    use application::ports::AuditLogEntryRepository;
+    use chrono::Utc;
+    use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, UserId};
+    use infra::InMemoryAuditLogEntryRepository;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let audit = InMemoryAuditLogEntryRepository::new();
+    let repo = InMemoryApiFlowRepository::with_audit_repository(audit.clone());
+    let tenant = TenantId::new();
+    let original = make_flow(tenant);
+    repo.save(&original).await.unwrap();
+
+    let mut missing = original.clone();
+    missing.id = ApiFlowId::new();
+
+    let mut wrong_tenant = original.clone();
+    wrong_tenant.tenant_id = TenantId::new();
+
+    let mut wrong_monitor = original.clone();
+    wrong_monitor.monitor_id = MonitorId::new();
+
+    for (label, mut candidate) in [
+        ("missing flow", missing),
+        ("wrong tenant", wrong_tenant),
+        ("wrong monitor", wrong_monitor),
+    ] {
+        candidate.steps[0].url_template = "https://example.com/must-not-persist".into();
+        candidate.updated_at = Utc::now();
+
+        let entry = AuditLogEntry {
+            id: AuditLogEntryId::new(),
+            actor_user_id: UserId(Uuid::new_v4()),
+            tenant_id: Some(candidate.tenant_id),
+            action: AuditAction::ApiFlowUpdated,
+            target_id: candidate.id.0.to_string(),
+            metadata: json!({"case": label}),
+            created_at: Utc::now(),
+        };
+
+        assert!(
+            !repo.update_with_audit(&candidate, &entry).await.unwrap(),
+            "{label} must return false"
+        );
+
+        let stored = repo.find_by_id(original.id).await.unwrap().unwrap();
+        assert_eq!(stored.id, original.id);
+        assert_eq!(stored.tenant_id, original.tenant_id);
+        assert_eq!(stored.monitor_id, original.monitor_id);
+        assert_eq!(stored.created_at, original.created_at);
+        assert_eq!(stored.updated_at, original.updated_at);
+        assert_eq!(stored.steps()[0].id, original.steps()[0].id);
+        assert_eq!(
+            stored.steps()[0].url_template,
+            original.steps()[0].url_template
+        );
+        assert_eq!(repo.count_for_tenant(tenant).await.unwrap(), 1);
+        assert!(
+            audit
+                .list_by_tenant(candidate.tenant_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    assert!(repo.find_by_id(ApiFlowId::new()).await.unwrap().is_none());
+    assert!(audit.list_by_tenant(tenant).await.unwrap().is_empty());
+}

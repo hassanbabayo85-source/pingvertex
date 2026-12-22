@@ -474,6 +474,14 @@ mod insert_conflict_regression {
             panic!("unexpected update during creation")
         }
 
+        async fn update_with_audit(
+            &self,
+            _flow: &ApiFlow,
+            _entry: &domain::AuditLogEntry,
+        ) -> RepoResult<bool> {
+            Err(std::io::Error::other("unexpected audited update during creation").into())
+        }
+
         async fn delete(&self, _id: ApiFlowId) -> RepoResult<bool> {
             panic!("unexpected deletion during creation")
         }
@@ -680,12 +688,8 @@ async fn update_cannot_exceed_tenant_api_flow_step_limit() {
 
     let audit_before = fixture.audit.list_by_tenant(fixture.tenant).await.unwrap();
 
-    let update = UpdateApiFlowUseCase::new(
-        fixture.flows.clone(),
-        fixture.monitors.clone(),
-        fixture.audit.clone(),
-    )
-    .with_resource_limit_resolver(fixture.resolver.clone());
+    let update = UpdateApiFlowUseCase::new(fixture.flows.clone(), fixture.monitors.clone())
+        .with_resource_limit_resolver(fixture.resolver.clone());
 
     let command = UpdateApiFlow {
         id: original.id,
@@ -773,23 +777,19 @@ async fn update_at_step_limit_succeeds_when_creation_quota_is_full() {
 
     assert_eq!(fixture.flow_count().await, 1);
 
-    let updated = UpdateApiFlowUseCase::new(
-        fixture.flows.clone(),
-        fixture.monitors.clone(),
-        fixture.audit.clone(),
-    )
-    .with_resource_limit_resolver(fixture.resolver.clone())
-    .execute(
-        UpdateApiFlow {
-            id: original.id,
-            monitor_id: monitor,
-            steps: request(monitor, 2).steps,
-        },
-        fixture.owner(),
-    )
-    .await
-    .expect("a full creation quota must allow an existing flow update")
-    .expect("existing flow must be found");
+    let updated = UpdateApiFlowUseCase::new(fixture.flows.clone(), fixture.monitors.clone())
+        .with_resource_limit_resolver(fixture.resolver.clone())
+        .execute(
+            UpdateApiFlow {
+                id: original.id,
+                monitor_id: monitor,
+                steps: request(monitor, 2).steps,
+            },
+            fixture.owner(),
+        )
+        .await
+        .expect("a full creation quota must allow an existing flow update")
+        .expect("existing flow must be found");
 
     assert_eq!(updated.id, original.id);
     assert_eq!(updated.created_at, original.created_at);
@@ -833,21 +833,17 @@ async fn update_without_resolver_preserves_flow_and_audit() {
 
     let audit_before = fixture.audit.list_by_tenant(fixture.tenant).await.unwrap();
 
-    let error = UpdateApiFlowUseCase::new(
-        fixture.flows.clone(),
-        fixture.monitors.clone(),
-        fixture.audit.clone(),
-    )
-    .execute(
-        UpdateApiFlow {
-            id: original.id,
-            monitor_id: monitor,
-            steps: request(monitor, 2).steps,
-        },
-        fixture.owner(),
-    )
-    .await
-    .expect_err("missing resolver must reject the update");
+    let error = UpdateApiFlowUseCase::new(fixture.flows.clone(), fixture.monitors.clone())
+        .execute(
+            UpdateApiFlow {
+                id: original.id,
+                monitor_id: monitor,
+                steps: request(monitor, 2).steps,
+            },
+            fixture.owner(),
+        )
+        .await
+        .expect_err("missing resolver must reject the update");
 
     let configuration_error = error
         .downcast_ref::<std::io::Error>()

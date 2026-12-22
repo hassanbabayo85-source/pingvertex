@@ -7,7 +7,7 @@ use crate::{
     commands::UpdateApiFlow,
     dto::{ApiFlowStepInput, ExtractSourceInput},
     errors::ResourceLimitError,
-    ports::{ApiFlowRepository, AuditLogEntryRepository, MonitorRepository, ResourceLimitResolver},
+    ports::{ApiFlowRepository, MonitorRepository, ResourceLimitResolver},
 };
 use domain::{
     AuditAction, AuditLogEntry, AuditLogEntryId, ExtractSource,
@@ -22,7 +22,6 @@ pub type UseCaseResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 pub struct UpdateApiFlowUseCase<R, M> {
     api_flow_repository: R,
     monitor_repository: M,
-    audit_log_entry_repository: Arc<dyn AuditLogEntryRepository>,
     resource_limit_resolver: Option<Arc<dyn ResourceLimitResolver>>,
 }
 
@@ -31,15 +30,10 @@ where
     R: ApiFlowRepository,
     M: MonitorRepository,
 {
-    pub fn new(
-        api_flow_repository: R,
-        monitor_repository: M,
-        audit_log_entry_repository: Arc<dyn AuditLogEntryRepository>,
-    ) -> Self {
+    pub fn new(api_flow_repository: R, monitor_repository: M) -> Self {
         Self {
             api_flow_repository,
             monitor_repository,
-            audit_log_entry_repository,
             resource_limit_resolver: None,
         }
     }
@@ -113,8 +107,6 @@ where
         flow.created_at = existing.created_at;
         flow.updated_at = Utc::now();
 
-        self.api_flow_repository.update(&flow).await?;
-
         let entry = AuditLogEntry {
             id: AuditLogEntryId::new(),
             actor_user_id: user_id,
@@ -127,7 +119,13 @@ where
             }),
             created_at: Utc::now(),
         };
-        self.audit_log_entry_repository.create(&entry).await?;
+        if !self
+            .api_flow_repository
+            .update_with_audit(&flow, &entry)
+            .await?
+        {
+            return Ok(None);
+        }
 
         Ok(Some(flow))
     }
