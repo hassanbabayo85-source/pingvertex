@@ -59,7 +59,11 @@ impl MaintenanceWindowRow {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, monitor_id, tenant_id, starts_at, ends_at, reason, created_at";
+macro_rules! select_columns {
+    () => {
+        "id, monitor_id, tenant_id, starts_at, ends_at, reason, created_at"
+    };
+}
 
 #[async_trait]
 impl MaintenanceWindowRepository for PostgresMaintenanceWindowRepository {
@@ -92,8 +96,10 @@ impl MaintenanceWindowRepository for PostgresMaintenanceWindowRepository {
         monitor_id: MonitorId,
         now: DateTime<Utc>,
     ) -> RepoResult<Vec<MaintenanceWindow>> {
-        let rows = sqlx::query_as::<_, MaintenanceWindowRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM maintenance_windows \
+        let rows = sqlx::query_as::<_, MaintenanceWindowRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM maintenance_windows \
              WHERE monitor_id = $1 AND starts_at <= $2 AND ends_at >= $2 \
              ORDER BY starts_at DESC"
         ))
@@ -132,8 +138,10 @@ impl MaintenanceWindowRepository for PostgresMaintenanceWindowRepository {
         // has no `updated_at`; the cursor still orders by `(created_at, id)`
         // which is stable because `created_at` is set at insert and `id`
         // is immutable.
-        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-            "SELECT {SELECT_COLUMNS} FROM maintenance_windows WHERE monitor_id = "
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM maintenance_windows WHERE monitor_id = "
         ));
         qb.push_bind(monitor_id.0);
         if let Some(c) = page.cursor {
@@ -166,8 +174,10 @@ impl MaintenanceWindowRepository for PostgresMaintenanceWindowRepository {
     }
 
     async fn list_by_monitor(&self, monitor_id: MonitorId) -> RepoResult<Vec<MaintenanceWindow>> {
-        let rows = sqlx::query_as::<_, MaintenanceWindowRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM maintenance_windows \
+        let rows = sqlx::query_as::<_, MaintenanceWindowRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM maintenance_windows \
              WHERE monitor_id = $1 ORDER BY starts_at DESC"
         ))
         .bind(monitor_id.0)

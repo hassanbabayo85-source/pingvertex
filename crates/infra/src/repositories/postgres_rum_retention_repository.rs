@@ -145,8 +145,8 @@ impl RumRetentionRepository for PostgresRumRetentionRepository {
 impl PostgresRumRetentionRepository {
     /// Deletes up to `batch_size` rows older than `cutoff` for `site_id`
     /// from one of the four raw RUM tables, looping until none remain.
-    /// `table` is a compile-time-constant string chosen by the caller, so
-    /// the `format!` here is not attacker-reachable.
+    /// Only explicitly supported raw tables may be deleted from.
+    /// Table identifiers and timestamp columns are fixed SQL literals.
     async fn delete_batched(
         &self,
         table: &'static str,
@@ -154,25 +154,54 @@ impl PostgresRumRetentionRepository {
         cutoff: chrono::DateTime<Utc>,
         batch_size: i64,
     ) -> RepoResult<u64> {
-        // `rum_sessions` has no `created_at`; use `last_seen_at`.
-        let ts_column = if table == "rum_sessions" {
-            "last_seen_at"
-        } else {
-            "created_at"
+        // Sessions expire by last_seen_at, not created_at.
+        let sql = match table {
+            "rum_page_views" => {
+                r#"
+                DELETE FROM rum_page_views
+                WHERE id IN (
+                    SELECT id FROM rum_page_views
+                    WHERE site_id = $1 AND created_at < $2
+                    LIMIT $3
+                )
+            "#
+            }
+            "rum_js_errors" => {
+                r#"
+                DELETE FROM rum_js_errors
+                WHERE id IN (
+                    SELECT id FROM rum_js_errors
+                    WHERE site_id = $1 AND created_at < $2
+                    LIMIT $3
+                )
+            "#
+            }
+            "rum_resource_errors" => {
+                r#"
+                DELETE FROM rum_resource_errors
+                WHERE id IN (
+                    SELECT id FROM rum_resource_errors
+                    WHERE site_id = $1 AND created_at < $2
+                    LIMIT $3
+                )
+            "#
+            }
+            "rum_sessions" => {
+                r#"
+                DELETE FROM rum_sessions
+                WHERE id IN (
+                    SELECT id FROM rum_sessions
+                    WHERE site_id = $1 AND last_seen_at < $2
+                    LIMIT $3
+                )
+            "#
+            }
+            _ => return Err("unsupported RUM retention table".into()),
         };
-
-        let sql = format!(
-            "DELETE FROM {table}
-             WHERE id IN (
-                 SELECT id FROM {table}
-                 WHERE site_id = $1 AND {ts_column} < $2
-                 LIMIT $3
-             )"
-        );
 
         let mut total = 0u64;
         loop {
-            let result = sqlx::query(&sql)
+            let result = sqlx::query(sql)
                 .bind(site_id)
                 .bind(cutoff)
                 .bind(batch_size)

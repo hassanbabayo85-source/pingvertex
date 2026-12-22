@@ -44,9 +44,13 @@ pub async fn setup_pool(
     // Bootstrap: ensure the schema exists (via a plain connection — the
     // pool cannot be created with a search_path that doesn't exist yet).
     let mut bootstrap = PgConnection::connect(database_url).await?;
-    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS \"{schema}\""))
-        .execute(&mut bootstrap)
-        .await?;
+    // The schema identifier is generated internally from filtered
+    // ASCII alphanumerics, underscores, and a hexadecimal hash.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA IF NOT EXISTS \"{schema}\""
+    )))
+    .execute(&mut bootstrap)
+    .await?;
     drop(bootstrap);
 
     // Pool with `after_connect` hook that sets search_path on every
@@ -57,7 +61,8 @@ pub async fn setup_pool(
         .after_connect(move |conn, _meta| {
             let schema = schema_for_hook.clone();
             Box::pin(async move {
-                sqlx::query(&format!("SET search_path TO \"{schema}\", public"))
+                sqlx::query("SELECT set_config('search_path', $1, false)")
+                    .bind(format!("\"{schema}\", public"))
                     .execute(&mut *conn)
                     .await?;
                 Ok(())
@@ -76,9 +81,13 @@ pub async fn ensure_test_schema(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let schema = test_schema_name();
 
-    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS \"{schema}\""))
-        .execute(pool)
-        .await?;
+    // The schema identifier is generated internally from filtered
+    // ASCII alphanumerics, underscores, and a hexadecimal hash.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA IF NOT EXISTS \"{schema}\""
+    )))
+    .execute(pool)
+    .await?;
 
     // Always run migrations. `sqlx::migrate!().run()` is idempotent:
     // it reads `_sqlx_migrations` and only applies migrations that have
@@ -87,7 +96,8 @@ pub async fn ensure_test_schema(
     // newly-added migration files un-applied on test schemas that had
     // already been bootstrapped by an earlier test-binary run.
     let mut conn = pool.acquire().await?;
-    sqlx::query(&format!("SET search_path TO \"{schema}\", public"))
+    sqlx::query("SELECT set_config('search_path', $1, false)")
+        .bind(format!("\"{schema}\", public"))
         .execute(&mut *conn)
         .await?;
     sqlx::migrate!("../../migrations").run(&mut *conn).await?;
@@ -105,7 +115,7 @@ pub async fn ensure_test_schema(
 pub async fn truncate_all_test_tables(pool: &PgPool) -> Result<(), sqlx::Error> {
     let schema = test_schema_name();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "DO $do$
         DECLARE r RECORD;
         BEGIN
@@ -118,7 +128,7 @@ pub async fn truncate_all_test_tables(pool: &PgPool) -> Result<(), sqlx::Error> 
                            '{schema}', r.tablename);
           END LOOP;
         END $do$;"
-    ))
+    )))
     .execute(pool)
     .await?;
 
@@ -153,7 +163,8 @@ pub async fn setup_pool_exclusive(database_url: &str) -> (PgPool, ExclusiveTestG
         .expect("acquire exclusive test lock");
 
     // Set search_path on the dedicated connection too.
-    sqlx::query(&format!("SET search_path TO \"{schema}\", public"))
+    sqlx::query("SELECT set_config('search_path', $1, false)")
+        .bind(format!("\"{schema}\", public"))
         .execute(&mut dedicated)
         .await
         .expect("set search_path on dedicated conn");

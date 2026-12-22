@@ -82,7 +82,9 @@ impl IncidentRow {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, monitor_id, started_at, resolved_at, last_seen_at, created_at, updated_at, acknowledged_at, acknowledged_by, occurred_during_maintenance, escalation_step_index, last_escalation_at";
+macro_rules! select_columns {
+    () => { "id, monitor_id, started_at, resolved_at, last_seen_at, created_at, updated_at, acknowledged_at, acknowledged_by, occurred_during_maintenance, escalation_step_index, last_escalation_at" };
+}
 
 #[async_trait]
 impl IncidentRepository for PostgresIncidentRepository {
@@ -227,8 +229,10 @@ impl IncidentRepository for PostgresIncidentRepository {
     }
 
     async fn find_by_id(&self, id: IncidentId) -> RepoResult<Option<Incident>> {
-        let row = sqlx::query_as::<_, IncidentRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM incidents WHERE id = $1"
+        let row = sqlx::query_as::<_, IncidentRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM incidents WHERE id = $1"
         ))
         .bind(id.0)
         .fetch_optional(&self.pool)
@@ -238,8 +242,10 @@ impl IncidentRepository for PostgresIncidentRepository {
     }
 
     async fn find_open_by_monitor(&self, monitor_id: MonitorId) -> RepoResult<Option<Incident>> {
-        let row = sqlx::query_as::<_, IncidentRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM incidents \
+        let row = sqlx::query_as::<_, IncidentRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM incidents \
              WHERE monitor_id = $1 AND resolved_at IS NULL \
              ORDER BY started_at DESC LIMIT 1"
         ))
@@ -253,8 +259,10 @@ impl IncidentRepository for PostgresIncidentRepository {
     /// Now bounded by `LIST_BY_MONITOR_LIMIT` — see the constant's
     /// doc comment.
     async fn list_by_monitor(&self, monitor_id: MonitorId) -> RepoResult<Vec<Incident>> {
-        let rows = sqlx::query_as::<_, IncidentRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM incidents \
+        let rows = sqlx::query_as::<_, IncidentRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM incidents \
              WHERE monitor_id = $1 ORDER BY started_at DESC LIMIT $2"
         ))
         .bind(monitor_id.0)
@@ -266,8 +274,10 @@ impl IncidentRepository for PostgresIncidentRepository {
     }
 
     async fn list_open_unacknowledged(&self) -> RepoResult<Vec<Incident>> {
-        let rows = sqlx::query_as::<_, IncidentRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM incidents \
+        let rows = sqlx::query_as::<_, IncidentRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM incidents \
              WHERE resolved_at IS NULL AND acknowledged_at IS NULL \
              ORDER BY started_at ASC"
         ))

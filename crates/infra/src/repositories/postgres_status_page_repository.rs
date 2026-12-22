@@ -154,9 +154,13 @@ impl StatusPageRow {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, user_id, tenant_id, name, subdomain, custom_domain, custom_domain_token, \
+macro_rules! select_columns {
+    () => {
+        "id, user_id, tenant_id, name, subdomain, custom_domain, custom_domain_token, \
      custom_domain_requested_at, custom_domain_verified_at, logo_url, primary_color, \
-     monitor_ids, created_at, updated_at";
+     monitor_ids, created_at, updated_at"
+    };
+}
 
 #[async_trait]
 impl StatusPageRepository for PostgresStatusPageRepository {
@@ -241,8 +245,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
     }
 
     async fn find_by_id(&self, id: StatusPageId) -> RepoResult<Option<StatusPage>> {
-        let row = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages WHERE id = $1"
+        let row = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages WHERE id = $1"
         ))
         .bind(id.0)
         .fetch_optional(&self.pool)
@@ -279,8 +285,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
         // `PostgresApiKeyRepository::list_by_tenant_paginated` for the
         // full explanation of the `peek one ahead` technique and the
         // keyset predicate.
-        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages WHERE tenant_id = "
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages WHERE tenant_id = "
         ));
         qb.push_bind(tenant_id.0);
         if let Some(c) = page.cursor {
@@ -311,8 +319,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
     }
 
     async fn find_all_for_tenant(&self, tenant_id: TenantId) -> RepoResult<Vec<StatusPage>> {
-        let rows = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages WHERE tenant_id = $1 ORDER BY created_at DESC"
+        let rows = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages WHERE tenant_id = $1 ORDER BY created_at DESC"
         ))
         .bind(tenant_id.0)
         .fetch_all(&self.pool)
@@ -336,8 +346,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
         id: StatusPageId,
         user_id: UserId,
     ) -> RepoResult<Option<StatusPage>> {
-        let row = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages WHERE id = $1 AND user_id = $2"
+        let row = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages WHERE id = $1 AND user_id = $2"
         ))
         .bind(id.0)
         .bind(user_id.0)
@@ -348,8 +360,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
     }
 
     async fn find_all_for_user(&self, user_id: UserId) -> RepoResult<Vec<StatusPage>> {
-        let rows = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages WHERE user_id = $1 ORDER BY created_at DESC"
+        let rows = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages WHERE user_id = $1 ORDER BY created_at DESC"
         ))
         .bind(user_id.0)
         .fetch_all(&self.pool)
@@ -362,8 +376,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
     /// pattern/LIKE matching — so a request cannot be crafted to match
     /// more than the single intended status page.
     async fn find_by_subdomain(&self, subdomain: &str) -> RepoResult<Option<StatusPage>> {
-        let row = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages WHERE subdomain = $1"
+        let row = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages WHERE subdomain = $1"
         ))
         .bind(subdomain)
         .fetch_optional(&self.pool)
@@ -381,8 +397,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
         &self,
         custom_domain: &str,
     ) -> RepoResult<Option<StatusPage>> {
-        let row = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages \
+        let row = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages \
              WHERE custom_domain = $1 AND custom_domain_verified_at IS NOT NULL"
         ))
         .bind(custom_domain)
@@ -396,8 +414,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
     /// system-wide, not scoped to a user, since the worker acts on behalf
     /// of the whole deployment, not any single caller.
     async fn find_pending_custom_domains(&self) -> RepoResult<Vec<StatusPage>> {
-        let rows = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages \
+        let rows = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages \
              WHERE custom_domain IS NOT NULL AND custom_domain_verified_at IS NULL"
         ))
         .fetch_all(&self.pool)
@@ -484,8 +504,10 @@ impl StatusPageRepository for PostgresStatusPageRepository {
     ) -> RepoResult<Vec<StatusPage>> {
         let needle = serde_json::json!([monitor_id.0]);
 
-        let rows = sqlx::query_as::<_, StatusPageRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM status_pages WHERE monitor_ids @> $1"
+        let rows = sqlx::query_as::<_, StatusPageRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM status_pages WHERE monitor_ids @> $1"
         ))
         .bind(needle)
         .fetch_all(&self.pool)

@@ -93,7 +93,9 @@ impl NotificationChannelRow {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, monitor_id, user_id, tenant_id, kind, target, signing_secret, encrypted_secret, enabled, created_at, updated_at";
+macro_rules! select_columns {
+    () => { "id, monitor_id, user_id, tenant_id, kind, target, signing_secret, encrypted_secret, enabled, created_at, updated_at" };
+}
 
 #[async_trait]
 impl NotificationChannelRepository for PostgresNotificationChannelRepository {
@@ -145,8 +147,10 @@ impl NotificationChannelRepository for PostgresNotificationChannelRepository {
         id: NotificationChannelId,
         user_id: UserId,
     ) -> RepoResult<Option<NotificationChannel>> {
-        let row = sqlx::query_as::<_, NotificationChannelRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM notification_channels WHERE id = $1 AND user_id = $2"
+        let row = sqlx::query_as::<_, NotificationChannelRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM notification_channels WHERE id = $1 AND user_id = $2"
         ))
         .bind(id.0)
         .bind(user_id.0)
@@ -177,8 +181,10 @@ impl NotificationChannelRepository for PostgresNotificationChannelRepository {
             return Ok(None);
         }
 
-        let rows = sqlx::query_as::<_, NotificationChannelRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM notification_channels \
+        let rows = sqlx::query_as::<_, NotificationChannelRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM notification_channels \
              WHERE monitor_id = $1 AND user_id = $2 ORDER BY created_at ASC"
         ))
         .bind(monitor_id.0)
@@ -198,8 +204,10 @@ impl NotificationChannelRepository for PostgresNotificationChannelRepository {
         &self,
         monitor_id: MonitorId,
     ) -> RepoResult<Vec<NotificationChannel>> {
-        let rows = sqlx::query_as::<_, NotificationChannelRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM notification_channels \
+        let rows = sqlx::query_as::<_, NotificationChannelRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM notification_channels \
              WHERE monitor_id = $1 AND enabled = TRUE ORDER BY created_at ASC"
         ))
         .bind(monitor_id.0)
@@ -218,8 +226,10 @@ impl NotificationChannelRepository for PostgresNotificationChannelRepository {
         &self,
         tenant_id: TenantId,
     ) -> RepoResult<Vec<NotificationChannel>> {
-        let rows = sqlx::query_as::<_, NotificationChannelRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM notification_channels
+        let rows = sqlx::query_as::<_, NotificationChannelRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM notification_channels
                  WHERE tenant_id=$1 AND kind='email' AND enabled=true
                  ORDER BY id"
         ))
@@ -235,8 +245,10 @@ impl NotificationChannelRepository for PostgresNotificationChannelRepository {
         &self,
         id: NotificationChannelId,
     ) -> RepoResult<Option<NotificationChannel>> {
-        let row = sqlx::query_as::<_, NotificationChannelRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM notification_channels WHERE id = $1"
+        let row = sqlx::query_as::<_, NotificationChannelRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM notification_channels WHERE id = $1"
         ))
         .bind(id.0)
         .fetch_optional(&self.pool)
@@ -279,8 +291,10 @@ impl NotificationChannelRepository for PostgresNotificationChannelRepository {
         page: PageRequest,
     ) -> RepoResult<Page<NotificationChannel>> {
         // SQL-level cursor pagination.
-        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-            "SELECT {SELECT_COLUMNS} FROM notification_channels WHERE monitor_id = "
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM notification_channels WHERE monitor_id = "
         ));
         qb.push_bind(monitor_id.0);
         if let Some(c) = page.cursor {
@@ -311,8 +325,10 @@ impl NotificationChannelRepository for PostgresNotificationChannelRepository {
     }
 
     async fn list_by_monitor(&self, monitor_id: MonitorId) -> RepoResult<Vec<NotificationChannel>> {
-        let rows = sqlx::query_as::<_, NotificationChannelRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM notification_channels \
+        let rows = sqlx::query_as::<_, NotificationChannelRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM notification_channels \
              WHERE monitor_id = $1 ORDER BY created_at ASC"
         ))
         .bind(monitor_id.0)

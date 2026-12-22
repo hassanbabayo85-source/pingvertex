@@ -87,8 +87,12 @@ impl ApiKeyRow {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, tenant_id, user_id, name, key_prefix, hashed_key, scopes, \
-     created_at, expires_at, last_used_at";
+macro_rules! select_columns {
+    () => {
+        "id, tenant_id, user_id, name, key_prefix, hashed_key, scopes, \
+     created_at, expires_at, last_used_at"
+    };
+}
 
 #[async_trait]
 impl ApiKeyRepository for PostgresApiKeyRepository {
@@ -115,8 +119,10 @@ impl ApiKeyRepository for PostgresApiKeyRepository {
     }
 
     async fn find_by_id(&self, id: ApiKeyId) -> RepoResult<Option<ApiKey>> {
-        let row = sqlx::query_as::<_, ApiKeyRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM api_keys WHERE id = $1"
+        let row = sqlx::query_as::<_, ApiKeyRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM api_keys WHERE id = $1"
         ))
         .bind(id.0)
         .fetch_optional(&self.pool)
@@ -125,8 +131,10 @@ impl ApiKeyRepository for PostgresApiKeyRepository {
     }
 
     async fn find_by_prefix(&self, key_prefix: &str) -> RepoResult<Option<ApiKey>> {
-        let row = sqlx::query_as::<_, ApiKeyRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM api_keys WHERE key_prefix = $1"
+        let row = sqlx::query_as::<_, ApiKeyRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM api_keys WHERE key_prefix = $1"
         ))
         .bind(key_prefix)
         .fetch_optional(&self.pool)
@@ -144,8 +152,10 @@ impl ApiKeyRepository for PostgresApiKeyRepository {
         // a second COUNT query; drop the extra row before returning.
         // Ordering `(created_at DESC, id DESC)` is backed by
         // `idx_api_keys_tenant_created_id` (migration 0123).
-        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-            "SELECT {SELECT_COLUMNS} FROM api_keys WHERE tenant_id = "
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM api_keys WHERE tenant_id = "
         ));
         qb.push_bind(tenant_id.0);
         if let Some(c) = page.cursor {
@@ -176,8 +186,10 @@ impl ApiKeyRepository for PostgresApiKeyRepository {
     }
 
     async fn list_by_tenant(&self, tenant_id: TenantId) -> RepoResult<Vec<ApiKey>> {
-        let rows = sqlx::query_as::<_, ApiKeyRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC"
+        let rows = sqlx::query_as::<_, ApiKeyRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC"
         ))
         .bind(tenant_id.0)
         .fetch_all(&self.pool)

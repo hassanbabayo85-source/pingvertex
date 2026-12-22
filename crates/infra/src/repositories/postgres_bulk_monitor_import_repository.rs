@@ -81,14 +81,20 @@ impl JobRow {
     }
 }
 
-const JOB_COLUMNS: &str = "id, tenant_id, actor_user_id, status, total_rows, valid_rows, invalid_rows, \
+macro_rules! job_columns {
+    () => {
+        "id, tenant_id, actor_user_id, status, total_rows, valid_rows, invalid_rows, \
 processed_rows, created_rows, failed_rows, skipped_rows, forecast_days, estimated_checks, \
-batch_size, error_report, created_at, started_at, completed_at, updated_at";
+batch_size, error_report, created_at, started_at, completed_at, updated_at"
+    };
+}
 /// Same column list as `JOB_COLUMNS`, but every column is qualified
 /// with the `j.` table alias so it can be used in `RETURNING` clauses
 /// of an `UPDATE ... FROM` statement without PostgreSQL reporting
 /// "column reference \"id\" is ambiguous" (42702).
-const JOB_COLUMNS_QUALIFIED: &str = "j.id, j.tenant_id, j.actor_user_id, j.status, j.total_rows, j.valid_rows, j.invalid_rows, j.processed_rows, j.created_rows, j.failed_rows, j.skipped_rows, j.forecast_days, j.estimated_checks, j.batch_size, j.error_report, j.created_at, j.started_at, j.completed_at, j.updated_at";
+macro_rules! job_columns_qualified {
+    () => { "j.id, j.tenant_id, j.actor_user_id, j.status, j.total_rows, j.valid_rows, j.invalid_rows, j.processed_rows, j.created_rows, j.failed_rows, j.skipped_rows, j.forecast_days, j.estimated_checks, j.batch_size, j.error_report, j.created_at, j.started_at, j.completed_at, j.updated_at" };
+}
 
 #[async_trait]
 impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
@@ -98,15 +104,13 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
     ) -> BulkMonitorImportRepoResult<CreateBulkMonitorImportJobOutcome> {
         let mut tx = self.pool.begin().await?;
 
-        let inserted = sqlx::query_as::<_, JobRow>(&format!(
-            "INSERT INTO monitor_bulk_import_jobs \
+        let inserted = sqlx::query_as::<_, JobRow>(concat!("INSERT INTO monitor_bulk_import_jobs \
              (id, tenant_id, actor_user_id, status, total_rows, valid_rows, invalid_rows, \
               processed_rows, created_rows, failed_rows, skipped_rows, forecast_days, estimated_checks, \
               batch_size, idempotency_key, source_sha256, confirmed_at) \
              VALUES ($1,$2,$3,'READY',$4,$5,$6,0,0,0,0,$7,$8,$9,$10,$11,now()) \
              ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING \
-             RETURNING {JOB_COLUMNS}"
-        ))
+             RETURNING ", job_columns!()))
         .bind(input.id)
         .bind(input.tenant_id)
         .bind(input.actor_user_id)
@@ -122,8 +126,10 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
         .await?;
 
         let Some(job_row) = inserted else {
-            let existing = sqlx::query_as::<_, JobRow>(&format!(
-                "SELECT {JOB_COLUMNS} FROM monitor_bulk_import_jobs \
+            let existing = sqlx::query_as::<_, JobRow>(concat!(
+                "SELECT ",
+                job_columns!(),
+                " FROM monitor_bulk_import_jobs \
                  WHERE tenant_id = $1 AND idempotency_key = $2"
             ))
             .bind(input.tenant_id)
@@ -152,7 +158,7 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
         };
 
         if !input.rows.is_empty() {
-            let mut builder: QueryBuilder<'_, Postgres> = QueryBuilder::new(
+            let mut builder: QueryBuilder<Postgres> = QueryBuilder::new(
                 "INSERT INTO monitor_bulk_import_rows \
                  (job_id, row_number, payload, validation_status, validation_errors, planned_monitor_id) ",
             );
@@ -178,8 +184,10 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
         job_id: Uuid,
         tenant_id: Uuid,
     ) -> BulkMonitorImportRepoResult<Option<BulkMonitorImportJob>> {
-        let row = sqlx::query_as::<_, JobRow>(&format!(
-            "SELECT {JOB_COLUMNS} FROM monitor_bulk_import_jobs \
+        let row = sqlx::query_as::<_, JobRow>(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM monitor_bulk_import_jobs \
              WHERE id = $1 AND tenant_id = $2"
         ))
         .bind(job_id)
@@ -194,9 +202,11 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
         tenant_id: Uuid,
         idempotency_key: &str,
     ) -> BulkMonitorImportRepoResult<Option<(BulkMonitorImportJob, Option<String>, i32)>> {
-        let row = sqlx::query_as::<_, JobRow>(&format!(
-            "SELECT {JOB_COLUMNS} FROM monitor_bulk_import_jobs
-             WHERE tenant_id=$1 AND idempotency_key=$2",
+        let row = sqlx::query_as::<_, JobRow>(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM monitor_bulk_import_jobs
+             WHERE tenant_id=$1 AND idempotency_key=$2"
         ))
         .bind(tenant_id)
         .bind(idempotency_key)
@@ -235,7 +245,7 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
         limit: u32,
         lease_until: DateTime<Utc>,
     ) -> BulkMonitorImportRepoResult<Vec<BulkMonitorImportJob>> {
-        let rows = sqlx::query_as::<_, JobRow>(&format!(
+        let rows = sqlx::query_as::<_, JobRow>(concat!(
             "WITH candidates AS ( \
                 SELECT id FROM monitor_bulk_import_jobs \
                 WHERE status = 'READY' \
@@ -249,7 +259,8 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
                  attempt_count=attempt_count+1, started_at=COALESCE(started_at, now()), \
                  updated_at=now() \
              FROM candidates c WHERE j.id=c.id \
-             RETURNING {JOB_COLUMNS_QUALIFIED}"
+             RETURNING ",
+            job_columns_qualified!()
         ))
         .bind(i64::from(limit))
         .bind(worker_id)
@@ -428,8 +439,7 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
         job_id: Uuid,
         worker_id: Uuid,
     ) -> BulkMonitorImportRepoResult<BulkMonitorImportJob> {
-        let row = sqlx::query_as::<_, JobRow>(&format!(
-            "WITH counts AS ( \
+        let row = sqlx::query_as::<_, JobRow>(concat!("WITH counts AS ( \
                 SELECT \
                   COUNT(*) FILTER (WHERE validation_status='CREATED')::int AS created_count, \
                   COUNT(*) FILTER (WHERE validation_status='FAILED')::int AS failed_count, \
@@ -459,8 +469,7 @@ impl BulkMonitorImportRepository for PostgresBulkMonitorImportRepository {
                  updated_at=now() \
              FROM counts c \
              WHERE j.id=$1 AND j.lease_owner=$2 \
-             RETURNING {JOB_COLUMNS_QUALIFIED}"
-        ))
+             RETURNING ", job_columns_qualified!()))
         .bind(job_id)
         .bind(worker_id)
         .fetch_one(&self.pool)

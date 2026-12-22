@@ -200,7 +200,9 @@ impl Clone for PostgresProxyCheckJobRepository {
     }
 }
 
-const JOB_COLUMNS: &str = "id,user_id,tenant_id,status,created_at,started_at,heartbeat_at,worker_id,completed_at,canceled_at,failed_at,failure_reason,retry_count,total_count,checked_count,successful_count,failed_count";
+macro_rules! job_columns {
+    () => { "id,user_id,tenant_id,status,created_at,started_at,heartbeat_at,worker_id,completed_at,canceled_at,failed_at,failure_reason,retry_count,total_count,checked_count,successful_count,failed_count" };
+}
 
 #[async_trait]
 impl ProxyCheckJobRepository for PostgresProxyCheckJobRepository {
@@ -306,8 +308,10 @@ impl ProxyCheckJobRepository for PostgresProxyCheckJobRepository {
         id: ProxyCheckJobId,
         tenant_id: TenantId,
     ) -> RepoResult<Option<ProxyCheckJob>> {
-        let row = sqlx::query_as::<_, ProxyCheckJobRow>(&format!(
-            "SELECT {JOB_COLUMNS} FROM proxy_check_jobs WHERE id=$1 AND tenant_id=$2"
+        let row = sqlx::query_as::<_, ProxyCheckJobRow>(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM proxy_check_jobs WHERE id=$1 AND tenant_id=$2"
         ))
         .bind(id.0)
         .bind(tenant_id.0)
@@ -323,8 +327,10 @@ impl ProxyCheckJobRepository for PostgresProxyCheckJobRepository {
         page: PageRequest,
     ) -> RepoResult<Page<ProxyCheckJob>> {
         // SQL-level cursor pagination.
-        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-            "SELECT {JOB_COLUMNS} FROM proxy_check_jobs WHERE user_id = "
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM proxy_check_jobs WHERE user_id = "
         ));
         qb.push_bind(user_id.0);
         qb.push(" AND tenant_id = ").push_bind(tenant_id.0);
@@ -361,8 +367,10 @@ impl ProxyCheckJobRepository for PostgresProxyCheckJobRepository {
         page: PageRequest,
     ) -> RepoResult<Page<ProxyCheckJob>> {
         // SQL-level cursor pagination.
-        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-            "SELECT {JOB_COLUMNS} FROM proxy_check_jobs WHERE tenant_id = "
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM proxy_check_jobs WHERE tenant_id = "
         ));
         qb.push_bind(tenant_id.0);
         if let Some(c) = page.cursor {
@@ -397,17 +405,25 @@ impl ProxyCheckJobRepository for PostgresProxyCheckJobRepository {
         user_id: UserId,
         tenant_id: TenantId,
     ) -> RepoResult<Vec<ProxyCheckJob>> {
-        let rows = sqlx::query_as::<_, ProxyCheckJobRow>(
-            &format!("SELECT {JOB_COLUMNS} FROM proxy_check_jobs WHERE user_id=$1 AND tenant_id=$2 ORDER BY created_at DESC")
-        ).bind(user_id.0).bind(tenant_id.0).fetch_all(&self.pool).await?;
+        let rows = sqlx::query_as::<_, ProxyCheckJobRow>(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM proxy_check_jobs WHERE user_id=$1 AND tenant_id=$2 ORDER BY created_at DESC"
+        ))
+        .bind(user_id.0)
+        .bind(tenant_id.0)
+        .fetch_all(&self.pool)
+        .await?;
         rows.into_iter()
             .map(ProxyCheckJobRow::into_domain)
             .collect()
     }
 
     async fn find_jobs_by_tenant_id(&self, tenant_id: TenantId) -> RepoResult<Vec<ProxyCheckJob>> {
-        let rows = sqlx::query_as::<_, ProxyCheckJobRow>(&format!(
-            "SELECT {JOB_COLUMNS} FROM proxy_check_jobs WHERE tenant_id=$1 ORDER BY created_at DESC"
+        let rows = sqlx::query_as::<_, ProxyCheckJobRow>(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM proxy_check_jobs WHERE tenant_id=$1 ORDER BY created_at DESC"
         ))
         .bind(tenant_id.0)
         .fetch_all(&self.pool)
@@ -463,54 +479,57 @@ impl ProxyCheckJobRepository for PostgresProxyCheckJobRepository {
         } else {
             ""
         };
-        let scheme_sql = if scheme.is_some() {
-            " AND pe.scheme=$3"
-        } else {
-            ""
-        };
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM proxy_entries pe INNER JOIN proxy_check_jobs j ON j.id=pe.job_id WHERE pe.job_id=$1 AND j.tenant_id=$2{status_sql}{working_sql}{scheme_sql}"
+        let mut count_query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT COUNT(*) FROM proxy_entries pe \
+                 INNER JOIN proxy_check_jobs j ON j.id=pe.job_id \
+                 WHERE pe.job_id=",
         );
-        let total: i64 = if let Some(ref scheme) = scheme {
-            sqlx::query_scalar(&count_sql)
-                .bind(job_id.0)
-                .bind(tenant_id.0)
-                .bind(scheme)
-                .fetch_one(&self.pool)
-                .await?
-        } else {
-            sqlx::query_scalar(&count_sql)
-                .bind(job_id.0)
-                .bind(tenant_id.0)
-                .fetch_one(&self.pool)
-                .await?
-        };
-        let data_scheme_sql = if scheme.is_some() {
-            " AND pe.scheme=$5"
-        } else {
-            ""
-        };
-        let data_sql = format!(
-            "SELECT pe.id,pe.job_id,pe.host,pe.port,pe.scheme,pe.encrypted_credentials,pe.result_json FROM proxy_entries pe INNER JOIN proxy_check_jobs j ON j.id=pe.job_id WHERE pe.job_id=$1 AND j.tenant_id=$2{status_sql}{working_sql}{data_scheme_sql} ORDER BY pe.id OFFSET $3 LIMIT $4"
+
+        count_query
+            .push_bind(job_id.0)
+            .push(" AND j.tenant_id=")
+            .push_bind(tenant_id.0)
+            .push(status_sql)
+            .push(working_sql);
+
+        if let Some(ref scheme) = scheme {
+            count_query.push(" AND pe.scheme=").push_bind(scheme);
+        }
+
+        let total: i64 = count_query
+            .build_query_scalar()
+            .fetch_one(&self.pool)
+            .await?;
+
+        let mut data_query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "SELECT pe.id,pe.job_id,pe.host,pe.port,pe.scheme,pe.encrypted_credentials,pe.result_json \
+                 FROM proxy_entries pe \
+                 INNER JOIN proxy_check_jobs j ON j.id=pe.job_id \
+                 WHERE pe.job_id=",
         );
-        let rows = if let Some(ref scheme) = scheme {
-            sqlx::query_as::<_, ProxyEntryRow>(&data_sql)
-                .bind(job_id.0)
-                .bind(tenant_id.0)
-                .bind(offset as i64)
-                .bind(limit as i64)
-                .bind(scheme)
-                .fetch_all(&self.pool)
-                .await?
-        } else {
-            sqlx::query_as::<_, ProxyEntryRow>(&data_sql)
-                .bind(job_id.0)
-                .bind(tenant_id.0)
-                .bind(offset as i64)
-                .bind(limit as i64)
-                .fetch_all(&self.pool)
-                .await?
-        };
+
+        data_query
+            .push_bind(job_id.0)
+            .push(" AND j.tenant_id=")
+            .push_bind(tenant_id.0)
+            .push(status_sql)
+            .push(working_sql);
+
+        if let Some(ref scheme) = scheme {
+            data_query.push(" AND pe.scheme=").push_bind(scheme);
+        }
+
+        data_query
+            .push(" ORDER BY pe.id OFFSET ")
+            .push_bind(i64::from(offset))
+            .push(" LIMIT ")
+            .push_bind(i64::from(limit));
+
+        let rows = data_query
+            .build_query_as::<ProxyEntryRow>()
+            .fetch_all(&self.pool)
+            .await?;
+
         Ok((
             rows.into_iter()
                 .map(|r| r.into_domain(&self.cipher))
@@ -528,9 +547,14 @@ impl ProxyCheckJobRepository for PostgresProxyCheckJobRepository {
 
     async fn find_pending_jobs(&self, limit: usize) -> RepoResult<Vec<ProxyCheckJob>> {
         let limit: i64 = limit.try_into()?;
-        let rows = sqlx::query_as::<_, ProxyCheckJobRow>(
-            &format!("SELECT {JOB_COLUMNS} FROM proxy_check_jobs WHERE status='pending' ORDER BY created_at ASC LIMIT $1")
-        ).bind(limit).fetch_all(&self.pool).await?;
+        let rows = sqlx::query_as::<_, ProxyCheckJobRow>(concat!(
+            "SELECT ",
+            job_columns!(),
+            " FROM proxy_check_jobs WHERE status='pending' ORDER BY created_at ASC LIMIT $1"
+        ))
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
         rows.into_iter()
             .map(ProxyCheckJobRow::into_domain)
             .collect()

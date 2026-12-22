@@ -64,7 +64,11 @@ impl EscalationPolicyRow {
     }
 }
 
-const SELECT_COLUMNS: &str = "id, user_id, tenant_id, monitor_id, steps, created_at, updated_at";
+macro_rules! select_columns {
+    () => {
+        "id, user_id, tenant_id, monitor_id, steps, created_at, updated_at"
+    };
+}
 
 #[async_trait]
 impl EscalationPolicyRepository for PostgresEscalationPolicyRepository {
@@ -126,8 +130,10 @@ impl EscalationPolicyRepository for PostgresEscalationPolicyRepository {
         tenant_id: TenantId,
     ) -> RepoResult<Option<EscalationPolicy>> {
         // Try monitor-specific first
-        let row = sqlx::query_as::<_, EscalationPolicyRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM escalation_policies \
+        let row = sqlx::query_as::<_, EscalationPolicyRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM escalation_policies \
              WHERE monitor_id = $1 AND tenant_id = $2 \
              ORDER BY created_at DESC LIMIT 1"
         ))
@@ -141,8 +147,10 @@ impl EscalationPolicyRepository for PostgresEscalationPolicyRepository {
         }
 
         // Fall back to global (monitor_id IS NULL)
-        let row = sqlx::query_as::<_, EscalationPolicyRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM escalation_policies \
+        let row = sqlx::query_as::<_, EscalationPolicyRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM escalation_policies \
              WHERE monitor_id IS NULL AND tenant_id = $1 \
              ORDER BY created_at DESC LIMIT 1"
         ))
@@ -154,8 +162,10 @@ impl EscalationPolicyRepository for PostgresEscalationPolicyRepository {
     }
 
     async fn find_by_id(&self, id: EscalationPolicyId) -> RepoResult<Option<EscalationPolicy>> {
-        let row = sqlx::query_as::<_, EscalationPolicyRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM escalation_policies WHERE id = $1"
+        let row = sqlx::query_as::<_, EscalationPolicyRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM escalation_policies WHERE id = $1"
         ))
         .bind(id.0)
         .fetch_optional(&self.pool)
@@ -172,8 +182,10 @@ impl EscalationPolicyRepository for PostgresEscalationPolicyRepository {
         // SQL-level cursor pagination; see
         // `PostgresApiKeyRepository::list_by_tenant_paginated` for the
         // full explanation.
-        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
-            "SELECT {SELECT_COLUMNS} FROM escalation_policies WHERE tenant_id = "
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM escalation_policies WHERE tenant_id = "
         ));
         qb.push_bind(tenant_id.0);
         if let Some(c) = page.cursor {
@@ -204,8 +216,10 @@ impl EscalationPolicyRepository for PostgresEscalationPolicyRepository {
     }
 
     async fn list_for_tenant(&self, tenant_id: TenantId) -> RepoResult<Vec<EscalationPolicy>> {
-        let rows = sqlx::query_as::<_, EscalationPolicyRow>(&format!(
-            "SELECT {SELECT_COLUMNS} FROM escalation_policies \
+        let rows = sqlx::query_as::<_, EscalationPolicyRow>(concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM escalation_policies \
              WHERE tenant_id = $1 ORDER BY created_at DESC"
         ))
         .bind(tenant_id.0)

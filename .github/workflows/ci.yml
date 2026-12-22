@@ -52,7 +52,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --version 0.8.6 --locked --no-default-features --features postgres
+        run: cargo install sqlx-cli --version '=0.9.1' --no-default-features --features postgres
 
       - name: Run database migrations
         run: sqlx migrate run
@@ -113,7 +113,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --version 0.8.6 --locked --no-default-features --features postgres
+        run: cargo install sqlx-cli --version '=0.9.1' --no-default-features --features postgres
 
       - name: Verify dedicated database identity
         run: |

@@ -64,12 +64,20 @@ fn scheme_from_db(s: &str) -> RepoResult<ProxyScheme> {
     }
 }
 
-const MONITOR_COLUMNS: &str = "id, tenant_id, user_id, name, host, port, scheme, \
+macro_rules! monitor_columns {
+    () => {
+        "id, tenant_id, user_id, name, host, port, scheme, \
     encrypted_credentials, interval_seconds, user_enabled, resource_limit_suspended, \
-    next_run_at, last_run_at, worker_id, lease_expires_at, created_at, updated_at";
+    next_run_at, last_run_at, worker_id, lease_expires_at, created_at, updated_at"
+    };
+}
 
-const CHECK_COLUMNS: &str = "id, monitor_id, tenant_id, status, started_at, finished_at, \
-    result_json, error_message";
+macro_rules! check_columns {
+    () => {
+        "id, monitor_id, tenant_id, status, started_at, finished_at, \
+    result_json, error_message"
+    };
+}
 
 #[derive(Debug, FromRow)]
 struct MonitorRow {
@@ -324,10 +332,12 @@ impl RecurringProxyMonitorRepository for PostgresRecurringProxyMonitorRepository
         id: Uuid,
         tenant_id: TenantId,
     ) -> RepoResult<Option<RecurringProxyMonitor>> {
-        let q = format!(
-            "SELECT {MONITOR_COLUMNS} FROM recurring_proxy_monitors WHERE id = $1 AND tenant_id = $2"
+        let q = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM recurring_proxy_monitors WHERE id = $1 AND tenant_id = $2"
         );
-        let row = sqlx::query_as::<_, MonitorRow>(&q)
+        let row = sqlx::query_as::<_, MonitorRow>(q)
             .bind(id)
             .bind(tenant_id.0)
             .fetch_optional(&self.pool)
@@ -339,10 +349,12 @@ impl RecurringProxyMonitorRepository for PostgresRecurringProxyMonitorRepository
     }
 
     async fn list_for_tenant(&self, tenant_id: TenantId) -> RepoResult<Vec<RecurringProxyMonitor>> {
-        let q = format!(
-            "SELECT {MONITOR_COLUMNS} FROM recurring_proxy_monitors WHERE tenant_id = $1 ORDER BY created_at DESC"
+        let q = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM recurring_proxy_monitors WHERE tenant_id = $1 ORDER BY created_at DESC"
         );
-        let rows = sqlx::query_as::<_, MonitorRow>(&q)
+        let rows = sqlx::query_as::<_, MonitorRow>(q)
             .bind(tenant_id.0)
             .fetch_all(&self.pool)
             .await?;
@@ -433,7 +445,7 @@ impl RecurringProxyMonitorRepository for PostgresRecurringProxyMonitorRepository
         // Because the rows are already locked and updated inside the
         // same statement, a second worker running the same query
         // concurrently sees them as already leased and skips them.
-        let q = format!(
+        let q = concat!(
             r#"
             WITH due AS (
                 SELECT id
@@ -451,11 +463,13 @@ impl RecurringProxyMonitorRepository for PostgresRecurringProxyMonitorRepository
             SET worker_id = $3, lease_expires_at = $4
             FROM due
             WHERE m.id = due.id
-            RETURNING {MONITOR_COLUMNS}
+            RETURNING "#,
+            monitor_columns!(),
+            r#"
             "#
         );
 
-        let rows = sqlx::query_as::<_, MonitorRow>(&q)
+        let rows = sqlx::query_as::<_, MonitorRow>(q)
             .bind(now)
             .bind(i64::from(limit))
             .bind(worker_id)
@@ -595,10 +609,12 @@ impl RecurringProxyMonitorRepository for PostgresRecurringProxyMonitorRepository
         offset: u32,
         limit: u32,
     ) -> RepoResult<(Vec<RecurringProxyCheck>, u64)> {
-        let q = format!(
-            "SELECT {CHECK_COLUMNS} FROM recurring_proxy_checks WHERE monitor_id = $1 AND tenant_id = $2 ORDER BY started_at DESC LIMIT $3 OFFSET $4"
+        let q = concat!(
+            "SELECT ",
+            check_columns!(),
+            " FROM recurring_proxy_checks WHERE monitor_id = $1 AND tenant_id = $2 ORDER BY started_at DESC LIMIT $3 OFFSET $4"
         );
-        let rows = sqlx::query_as::<_, CheckRow>(&q)
+        let rows = sqlx::query_as::<_, CheckRow>(q)
             .bind(monitor_id)
             .bind(tenant_id.0)
             .bind(i64::from(limit))
@@ -626,10 +642,12 @@ impl RecurringProxyMonitorRepository for PostgresRecurringProxyMonitorRepository
         monitor_id: Uuid,
         tenant_id: TenantId,
     ) -> RepoResult<Option<RecurringProxyCheck>> {
-        let q = format!(
-            "SELECT {CHECK_COLUMNS} FROM recurring_proxy_checks WHERE monitor_id = $1 AND tenant_id = $2 ORDER BY started_at DESC LIMIT 1"
+        let q = concat!(
+            "SELECT ",
+            check_columns!(),
+            " FROM recurring_proxy_checks WHERE monitor_id = $1 AND tenant_id = $2 ORDER BY started_at DESC LIMIT 1"
         );
-        let row = sqlx::query_as::<_, CheckRow>(&q)
+        let row = sqlx::query_as::<_, CheckRow>(q)
             .bind(monitor_id)
             .bind(tenant_id.0)
             .fetch_optional(&self.pool)

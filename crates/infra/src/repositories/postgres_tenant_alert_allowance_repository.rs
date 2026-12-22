@@ -69,7 +69,9 @@ pub(crate) fn current_cycle_bounds(now: DateTime<Utc>) -> (DateTime<Utc>, DateTi
     (start, end)
 }
 
-const SELECT_COLUMNS: &str = "tenant_id, cycle_started_at, cycle_ends_at, sms_limit, sms_used, voice_limit, voice_used, phone_numbers_limit, phone_numbers_used, created_at, updated_at";
+macro_rules! select_columns {
+    () => { "tenant_id, cycle_started_at, cycle_ends_at, sms_limit, sms_used, voice_limit, voice_used, phone_numbers_limit, phone_numbers_used, created_at, updated_at" };
+}
 
 #[async_trait]
 impl TenantAlertAllowanceRepository for PostgresTenantAlertAllowanceRepository {
@@ -121,9 +123,12 @@ impl TenantAlertAllowanceRepository for PostgresTenantAlertAllowanceRepository {
         .await?;
 
         // 3. Read the row back.
-        let q =
-            format!("SELECT {SELECT_COLUMNS} FROM tenant_alert_allowances WHERE tenant_id = $1");
-        let row = sqlx::query_as::<_, Row>(&q)
+        let q = concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM tenant_alert_allowances WHERE tenant_id = $1"
+        );
+        let row = sqlx::query_as::<_, Row>(q)
             .bind(tenant_id.0)
             .fetch_one(&mut *tx)
             .await?;
@@ -149,9 +154,12 @@ impl TenantAlertAllowanceRepository for PostgresTenantAlertAllowanceRepository {
     }
 
     async fn find(&self, tenant_id: TenantId) -> RepoResult<Option<TenantAlertAllowance>> {
-        let q =
-            format!("SELECT {SELECT_COLUMNS} FROM tenant_alert_allowances WHERE tenant_id = $1");
-        let row = sqlx::query_as::<_, Row>(&q)
+        let q = concat!(
+            "SELECT ",
+            select_columns!(),
+            " FROM tenant_alert_allowances WHERE tenant_id = $1"
+        );
+        let row = sqlx::query_as::<_, Row>(q)
             .bind(tenant_id.0)
             .fetch_optional(&self.pool)
             .await?;

@@ -17,11 +17,13 @@ use uuid::Uuid;
 
 type RepoResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
-const MONITOR_COLUMNS: &str = "id, user_id, tenant_id, regions, name, url, method, expected_status, \
+macro_rules! monitor_columns {
+    () => { "id, user_id, tenant_id, regions, name, url, method, expected_status, \
     interval_seconds, timeout_seconds, enabled, resource_limit_suspended, is_public, ssl_check_enabled, \
     ssl_expiry_warning_days, kind, tcp_port, dns_record_type, dns_expected_value, \
     heartbeat_token, heartbeat_interval_seconds, heartbeat_grace_period_seconds, \
-    last_heartbeat_at, created_at, updated_at";
+    last_heartbeat_at, created_at, updated_at" };
+}
 
 /// PostgreSQL-backed monitor repository.
 #[derive(Debug, Clone)]
@@ -478,8 +480,12 @@ impl MonitorRepository for PostgresMonitorRepository {
     }
 
     async fn find_by_id(&self, id: MonitorId) -> RepoResult<Option<Monitor>> {
-        let query = format!("SELECT {MONITOR_COLUMNS} FROM monitors WHERE id = $1");
-        let row = sqlx::query_as::<_, MonitorRow>(&query)
+        let query = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors WHERE id = $1"
+        );
+        let row = sqlx::query_as::<_, MonitorRow>(query)
             .bind(id.0)
             .fetch_optional(&self.pool)
             .await?;
@@ -518,8 +524,12 @@ impl MonitorRepository for PostgresMonitorRepository {
     }
 
     async fn find_all(&self) -> RepoResult<Vec<Monitor>> {
-        let query = format!("SELECT {MONITOR_COLUMNS} FROM monitors ORDER BY created_at DESC");
-        let monitor_rows = sqlx::query_as::<_, MonitorRow>(&query)
+        let query = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors ORDER BY created_at DESC"
+        );
+        let monitor_rows = sqlx::query_as::<_, MonitorRow>(query)
             .fetch_all(&self.pool)
             .await?;
 
@@ -587,8 +597,10 @@ impl MonitorRepository for PostgresMonitorRepository {
         // already-fetched row.
         let fetch_size = page.fetch_size();
 
-        let mut qb = sqlx::QueryBuilder::<Postgres>::new(format!(
-            "SELECT {MONITOR_COLUMNS} FROM monitors WHERE tenant_id = "
+        let mut qb = sqlx::QueryBuilder::<Postgres>::new(concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors WHERE tenant_id = "
         ));
         qb.push_bind(tenant_id.0);
 
@@ -663,10 +675,12 @@ impl MonitorRepository for PostgresMonitorRepository {
     }
 
     async fn find_all_for_tenant(&self, tenant_id: TenantId) -> RepoResult<Vec<Monitor>> {
-        let query = format!(
-            "SELECT {MONITOR_COLUMNS} FROM monitors WHERE tenant_id = $1 ORDER BY created_at DESC"
+        let query = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors WHERE tenant_id = $1 ORDER BY created_at DESC"
         );
-        let monitor_rows = sqlx::query_as::<_, MonitorRow>(&query)
+        let monitor_rows = sqlx::query_as::<_, MonitorRow>(query)
             .bind(tenant_id.0)
             .fetch_all(&self.pool)
             .await?;
@@ -808,9 +822,12 @@ impl MonitorRepository for PostgresMonitorRepository {
         id: MonitorId,
         user_id: UserId,
     ) -> RepoResult<Option<Monitor>> {
-        let query =
-            format!("SELECT {MONITOR_COLUMNS} FROM monitors WHERE id = $1 AND user_id = $2");
-        let row = sqlx::query_as::<_, MonitorRow>(&query)
+        let query = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors WHERE id = $1 AND user_id = $2"
+        );
+        let row = sqlx::query_as::<_, MonitorRow>(query)
             .bind(id.0)
             .bind(user_id.0)
             .fetch_optional(&self.pool)
@@ -828,10 +845,12 @@ impl MonitorRepository for PostgresMonitorRepository {
     }
 
     async fn find_all_for_user(&self, user_id: UserId) -> RepoResult<Vec<Monitor>> {
-        let query = format!(
-            "SELECT {MONITOR_COLUMNS} FROM monitors WHERE user_id = $1 ORDER BY created_at DESC"
+        let query = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors WHERE user_id = $1 ORDER BY created_at DESC"
         );
-        let monitor_rows = sqlx::query_as::<_, MonitorRow>(&query)
+        let monitor_rows = sqlx::query_as::<_, MonitorRow>(query)
             .bind(user_id.0)
             .fetch_all(&self.pool)
             .await?;
@@ -892,10 +911,12 @@ impl MonitorRepository for PostgresMonitorRepository {
         // Returns ONLY monitors with `is_public = true`. Assertions are not
         // needed here because the public service does not expose internal
         // assertion rules.
-        let query = format!(
-            "SELECT {MONITOR_COLUMNS} FROM monitors WHERE is_public = true ORDER BY created_at DESC"
+        let query = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors WHERE is_public = true ORDER BY created_at DESC"
         );
-        let monitor_rows = sqlx::query_as::<_, MonitorRow>(&query)
+        let monitor_rows = sqlx::query_as::<_, MonitorRow>(query)
             .fetch_all(&self.pool)
             .await?;
 
@@ -938,8 +959,12 @@ impl MonitorRepository for PostgresMonitorRepository {
     }
 
     async fn find_by_heartbeat_token(&self, token: &str) -> RepoResult<Option<Monitor>> {
-        let query = format!("SELECT {MONITOR_COLUMNS} FROM monitors WHERE heartbeat_token = $1");
-        let row = sqlx::query_as::<_, MonitorRow>(&query)
+        let query = concat!(
+            "SELECT ",
+            monitor_columns!(),
+            " FROM monitors WHERE heartbeat_token = $1"
+        );
+        let row = sqlx::query_as::<_, MonitorRow>(query)
             .bind(token)
             .fetch_optional(&self.pool)
             .await?;

@@ -21,14 +21,10 @@ type RepoResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 /// incident evaluation) need.
 const LIST_BY_MONITOR_LIMIT: i64 = 1000;
 
-/// Number of bind parameters written per check row by the multi-row
-/// INSERT in `insert_chunk`. Must match the column list in that query.
-const COLUMNS_PER_CHECK: usize = 12;
-
 /// Safe ceiling on rows per multi-row INSERT statement.
 ///
 /// PostgreSQL hard-limits a single statement to 65,535 bind parameters.
-/// At `COLUMNS_PER_CHECK` (12) params/row that ceiling is ~5,461 rows —
+/// At 12 params/row that ceiling is ~5,461 rows —
 /// past that, `execute` returns an error and (before this change) the
 /// *entire* batch was lost, because the old implementation issued one
 /// unbounded multi-row INSERT for whatever slice `save_batch` was given.
@@ -61,50 +57,31 @@ impl PostgresCheckRepository {
             return Ok(());
         }
 
-        let mut query = String::from(
-            "INSERT INTO checks (id,monitor_id,region,status,http_status,response_time_ms,error_type,error_message,checked_at,cert_expires_at,cert_days_remaining,country_code) VALUES ",
+        let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "INSERT INTO checks (id,monitor_id,region,status,http_status,response_time_ms,error_type,error_message,checked_at,cert_expires_at,cert_days_remaining,country_code) ",
         );
-        let mut params: Vec<String> = Vec::with_capacity(checks.len());
-        for i in 0..checks.len() {
-            let base = i * COLUMNS_PER_CHECK;
-            params.push(format!(
-                "(${},${},${},${},${},${},${},${},${},${},${},${})",
-                base + 1,
-                base + 2,
-                base + 3,
-                base + 4,
-                base + 5,
-                base + 6,
-                base + 7,
-                base + 8,
-                base + 9,
-                base + 10,
-                base + 11,
-                base + 12
-            ));
-        }
-        query.push_str(&params.join(","));
-        query.push_str(" ON CONFLICT (id, checked_at) DO NOTHING");
 
-        let mut q = sqlx::query(&query);
-        for check in checks {
+        builder.push_values(checks.iter(), |mut values, check| {
             let row = CheckRow::from_domain(check);
-            q = q
-                .bind(row.id)
-                .bind(row.monitor_id)
-                .bind(row.region)
-                .bind(row.status)
-                .bind(row.http_status)
-                .bind(row.response_time_ms)
-                .bind(row.error_type)
-                .bind(row.error_message)
-                .bind(row.checked_at)
-                .bind(row.cert_expires_at)
-                .bind(row.cert_days_remaining)
-                .bind(row.country_code);
-        }
 
-        q.execute(&self.pool).await?;
+            values
+                .push_bind(row.id)
+                .push_bind(row.monitor_id)
+                .push_bind(row.region)
+                .push_bind(row.status)
+                .push_bind(row.http_status)
+                .push_bind(row.response_time_ms)
+                .push_bind(row.error_type)
+                .push_bind(row.error_message)
+                .push_bind(row.checked_at)
+                .push_bind(row.cert_expires_at)
+                .push_bind(row.cert_days_remaining)
+                .push_bind(row.country_code);
+        });
+
+        builder.push(" ON CONFLICT (id, checked_at) DO NOTHING");
+
+        builder.build().execute(&self.pool).await?;
         Ok(())
     }
 }
