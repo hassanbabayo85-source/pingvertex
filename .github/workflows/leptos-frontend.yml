@@ -2,42 +2,42 @@ name: Leptos Frontend CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
     paths:
       - "apps/leptos-dashboard/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "Dockerfile.frontend"
       - ".github/workflows/leptos-frontend.yml"
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
     paths:
       - "apps/leptos-dashboard/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "Dockerfile.frontend"
       - ".github/workflows/leptos-frontend.yml"
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: "-D warnings"
 
 jobs:
   frontend:
     name: Build & Test Leptos Frontend
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/leptos-dashboard
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-leptos-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-leptos-
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mold pkg-config libssl-dev binaryen
 
       - name: Install Rust toolchain with wasm target
         uses: dtolnay/rust-toolchain@stable
@@ -45,24 +45,47 @@ jobs:
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy
 
-      - name: Install trunk
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Validate committed dependency resolution
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Install Trunk
         run: cargo install trunk --locked
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run clippy (workspace, all targets)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run native frontend Clippy
+        run: |
+          cargo clippy -p leptos-dashboard \
+            --all-targets --locked -- -D warnings
 
-      - name: Run frontend tests (only leptos-dashboard crate)
-        run: cargo test -p leptos-dashboard
+      - name: Run WebAssembly frontend Clippy
+        run: |
+          cargo clippy -p leptos-dashboard \
+            --lib --target wasm32-unknown-unknown \
+            --locked -- -D warnings
 
-      - name: Build release (trunk)
+      - name: Run frontend tests
+        run: cargo test -p leptos-dashboard --locked
+
+      - name: Build frontend release
+        working-directory: apps/leptos-dashboard
         run: trunk build --release
 
-      # Optionally build Docker image if Dockerfile.frontend exists (from L7)
-      - name: Build frontend Docker image (if Dockerfile.frontend exists)
-        if: hashFiles('Dockerfile.frontend') != ''
+      - name: Verify release artifacts
+        working-directory: apps/leptos-dashboard
         run: |
-          cd ../..   # back to repo root
-          docker build -f Dockerfile.frontend -t pingvertex-frontend:ci .
+          test -s dist/index.html
+          test -n "$(find dist -type f -name '*.wasm' -size +0c -print -quit)"
+          test -n "$(find dist -type f -name '*.js' -size +0c -print -quit)"
+          echo "HTML, WebAssembly and JavaScript artifacts verified."
+
+      - name: Verify Cargo.lock was not modified
+        run: git diff --exit-code -- Cargo.lock
+
+      - name: Build frontend Docker image
+        if: hashFiles('Dockerfile.frontend') != ''
+        run: docker build -f Dockerfile.frontend -t pingvertex-frontend:ci .
