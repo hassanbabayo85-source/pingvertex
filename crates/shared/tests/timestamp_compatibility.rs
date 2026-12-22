@@ -156,3 +156,93 @@ fn utc_duration_arithmetic_preserves_instants() {
         (replacement - time::Duration::days(7)).unix_timestamp_nanos()
     );
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CanonicalTimestamp {
+    #[serde(with = "shared::time::rfc3339")]
+    created_at: shared::time::Timestamp,
+    #[serde(default, with = "shared::time::rfc3339::option")]
+    expires_at: Option<shared::time::Timestamp>,
+}
+
+#[test]
+fn canonical_timestamp_preserves_legacy_json_bytes() {
+    let cases = [
+        "0001-01-01T00:00:00Z",
+        "1969-12-31T23:59:59.500Z",
+        "1970-01-01T00:00:00Z",
+        "2000-02-29T12:34:56Z",
+        "2026-12-22T08:15:30.100Z",
+        "2026-12-22T08:15:30.123400Z",
+        "2026-12-22T08:15:30.123456700Z",
+        "2026-12-22T08:15:30.000000001Z",
+        "2026-12-22T09:15:30.123456+01:00",
+        "2026-12-22T03:15:30.123456-05:00",
+        "9999-12-31T23:59:59.999999999Z",
+    ];
+
+    for timestamp in cases {
+        let input = serde_json::json!({
+            "created_at": timestamp,
+            "expires_at": timestamp,
+        });
+
+        let legacy: LegacyTimestamp = serde_json::from_value(input.clone()).unwrap();
+
+        let canonical: CanonicalTimestamp = serde_json::from_value(input).unwrap();
+
+        let legacy_json = serde_json::to_string(&legacy).unwrap();
+
+        let canonical_json = serde_json::to_string(&canonical).unwrap();
+
+        assert_eq!(legacy_json, canonical_json, "JSON changed for {timestamp}");
+
+        assert_eq!(canonical.created_at.offset(), UtcOffset::UTC);
+    }
+}
+
+#[test]
+fn canonical_optional_timestamp_preserves_missing_and_null() {
+    let cases = [
+        serde_json::json!({
+            "created_at": "2026-12-22T08:15:30Z",
+        }),
+        serde_json::json!({
+            "created_at": "2026-12-22T08:15:30Z",
+            "expires_at": null,
+        }),
+    ];
+
+    for input in cases {
+        let legacy: LegacyTimestamp = serde_json::from_value(input.clone()).unwrap();
+
+        let canonical: CanonicalTimestamp = serde_json::from_value(input).unwrap();
+
+        assert!(canonical.expires_at.is_none());
+
+        assert_eq!(
+            serde_json::to_string(&legacy).unwrap(),
+            serde_json::to_string(&canonical).unwrap()
+        );
+    }
+}
+
+#[test]
+fn canonical_timestamp_rejects_unrepresentable_leap_seconds() {
+    let input = serde_json::json!({
+        "created_at": "2016-12-31T23:59:60Z",
+        "expires_at": null,
+    });
+
+    let error = serde_json::from_value::<CanonicalTimestamp>(input)
+        .expect_err("leap seconds must not be silently normalized");
+
+    assert!(error.to_string().contains("leap-second timestamps"));
+}
+
+#[test]
+fn shared_clock_returns_utc() {
+    let now = shared::time::utc_now();
+
+    assert_eq!(now.offset(), UtcOffset::UTC);
+}
