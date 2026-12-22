@@ -138,6 +138,13 @@ jobs:
             --locked \
             -- --include-ignored --test-threads=1 --nocapture
 
+      - name: Run PostgreSQL timestamp compatibility regressions
+        run: |
+          cargo test -p infra \
+            --test postgres_timestamp_compatibility \
+            --locked \
+            -- --ignored --test-threads=1 --nocapture
+
   security:
     runs-on: ubuntu-latest
     steps:
