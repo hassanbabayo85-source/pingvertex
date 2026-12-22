@@ -122,8 +122,8 @@ async fn returns_success_when_body_assertion_passes() {
         operator: AssertionOperator::Contains,
         target: None,
         expected_value: Some("ok".into()),
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: shared::time::utc_now(),
+        updated_at: shared::time::utc_now(),
     });
 
     let result = check_monitor_with_validator(&client, &monitor, |_url: String| async { Ok(()) })
@@ -148,8 +148,8 @@ async fn returns_failure_when_body_assertion_fails() {
         operator: AssertionOperator::Contains,
         target: None,
         expected_value: Some("NOT_PRESENT".into()),
-        created_at: chrono::Utc::now(),
-        updated_at: chrono::Utc::now(),
+        created_at: shared::time::utc_now(),
+        updated_at: shared::time::utc_now(),
     });
 
     let result = check_monitor_with_validator(&client, &monitor, |_url: String| async { Ok(()) })

@@ -1,7 +1,7 @@
 #![allow(clippy::collapsible_if)]
 use crate::enums::{AssertionOperator, ResponsePart};
 use crate::shared::ids::AssertionId;
-use chrono::{DateTime, Utc};
+use ::shared::time::{Timestamp, utc_now};
 use serde::{Deserialize, Serialize};
 
 /// Hard cap on the byte length of an assertion's `target` or `expected_value`
@@ -26,8 +26,10 @@ pub struct Assertion {
     pub operator: AssertionOperator,
     pub target: Option<String>,
     pub expected_value: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub created_at: Timestamp,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub updated_at: Timestamp,
 }
 
 impl Assertion {
@@ -37,7 +39,7 @@ impl Assertion {
         target: Option<String>,
         expected_value: Option<String>,
     ) -> Result<Self, String> {
-        let now = Utc::now();
+        let now = utc_now();
         let assertion = Self {
             id: AssertionId::new(),
             response_part,
@@ -219,5 +221,44 @@ mod part10_tests {
             !err.contains("SECRET_TOKEN_abc123"),
             "error message leaked the pattern: {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    #[test]
+    fn assertion_timestamps_preserve_legacy_json() {
+        let mut assertion = Assertion::new(
+            ResponsePart::Body,
+            AssertionOperator::Equals,
+            None,
+            Some("healthy".to_string()),
+        )
+        .unwrap();
+
+        assertion.created_at = Timestamp::from_unix_timestamp_nanos(100_000_000).unwrap();
+
+        assertion.updated_at = Timestamp::from_unix_timestamp_nanos(1_123_400_000).unwrap();
+
+        let json = serde_json::to_value(&assertion).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": assertion.id,
+                "response_part": assertion.response_part,
+                "operator": assertion.operator,
+                "target": null,
+                "expected_value": "healthy",
+                "created_at": "1970-01-01T00:00:00.100Z",
+                "updated_at": "1970-01-01T00:00:01.123400Z",
+            })
+        );
+
+        let decoded: Assertion = serde_json::from_value(json).unwrap();
+
+        assert_eq!(decoded, assertion);
     }
 }

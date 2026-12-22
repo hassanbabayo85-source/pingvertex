@@ -101,8 +101,8 @@ struct AssertionRow {
     operator: String,
     target: Option<String>,
     expected_value: Option<String>,
-    created_at: chrono::DateTime<chrono::Utc>,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    created_at: shared::time::Timestamp,
+    updated_at: shared::time::Timestamp,
 }
 
 impl MonitorRow {

@@ -66,17 +66,7 @@ impl From<Monitor> for MonitorResponse {
             assertions: monitor
                 .assertions
                 .iter()
-                .map(|assertion| {
-                    serde_json::json!({
-                        "id": assertion.id,
-                        "response_part": assertion.response_part,
-                        "operator": assertion.operator,
-                        "target": assertion.target,
-                        "expected_value": assertion.expected_value,
-                        "created_at": assertion.created_at,
-                        "updated_at": assertion.updated_at,
-                    })
-                })
+                .map(|assertion| serde_json::json!(assertion))
                 .collect(),
             created_at: monitor.created_at,
             updated_at: monitor.updated_at,

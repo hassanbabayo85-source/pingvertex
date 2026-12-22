@@ -378,8 +378,8 @@ mod tests {
             operator,
             target: target.map(String::from),
             expected_value: expected_value.map(String::from),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: shared::time::utc_now(),
+            updated_at: shared::time::utc_now(),
         }
     }
 
@@ -791,8 +791,8 @@ mod part10_tests {
             operator,
             target: None,
             expected_value: Some(expected.to_string()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: shared::time::utc_now(),
+            updated_at: shared::time::utc_now(),
         }
     }
 
