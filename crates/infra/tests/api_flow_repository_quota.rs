@@ -843,3 +843,86 @@ async fn audited_update_rejects_missing_or_mismatched_flow() {
     assert!(repo.find_by_id(ApiFlowId::new()).await.unwrap().is_none());
     assert!(audit.list_by_tenant(tenant).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn deletion_audit_failure_preserves_flow_and_allows_retry() {
+    use application::ports::AuditLogEntryRepository;
+    use chrono::Utc;
+    use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, UserId};
+    use infra::InMemoryAuditLogEntryRepository;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    let audit = InMemoryAuditLogEntryRepository::new();
+    let repo = InMemoryApiFlowRepository::with_audit_repository(audit.clone());
+    let tenant = TenantId::new();
+    let original = make_flow(tenant);
+    repo.save(&original).await.unwrap();
+
+    let existing_entry = AuditLogEntry {
+        id: AuditLogEntryId::new(),
+        actor_user_id: UserId(Uuid::new_v4()),
+        tenant_id: Some(tenant),
+        action: AuditAction::ApiFlowDeleted,
+        target_id: original.id.0.to_string(),
+        metadata: json!({"reason": "existing audit history"}),
+        created_at: Utc::now(),
+    };
+    audit.create(&existing_entry).await.unwrap();
+    let audit_before = audit.list_by_tenant(tenant).await.unwrap();
+
+    let error = repo
+        .delete_with_audit(&original, &existing_entry)
+        .await
+        .expect_err("duplicate audit identifier must reject deletion");
+    assert_eq!(error.to_string(), "duplicate audit entry identifier");
+
+    let preserved = repo.find_by_id(original.id).await.unwrap().unwrap();
+    assert_eq!(preserved.id, original.id);
+    assert_eq!(preserved.tenant_id, original.tenant_id);
+    assert_eq!(preserved.monitor_id, original.monitor_id);
+    assert_eq!(preserved.created_at, original.created_at);
+    assert_eq!(preserved.updated_at, original.updated_at);
+    assert_eq!(preserved.steps()[0].id, original.steps()[0].id);
+    assert_eq!(
+        preserved.steps()[0].url_template,
+        original.steps()[0].url_template
+    );
+    assert_eq!(repo.count_for_tenant(tenant).await.unwrap(), 1);
+    assert_eq!(audit.list_by_tenant(tenant).await.unwrap(), audit_before);
+
+    let retry_entry = AuditLogEntry {
+        id: AuditLogEntryId::new(),
+        metadata: json!({"monitor_id": original.monitor_id.0.to_string()}),
+        ..existing_entry.clone()
+    };
+
+    assert!(
+        repo.delete_with_audit(&original, &retry_entry)
+            .await
+            .unwrap()
+    );
+    assert!(repo.find_by_id(original.id).await.unwrap().is_none());
+    assert_eq!(repo.count_for_tenant(tenant).await.unwrap(), 0);
+
+    let after_success = audit.list_by_tenant(tenant).await.unwrap();
+    assert_eq!(after_success.len(), audit_before.len() + 1);
+    assert!(after_success.contains(&existing_entry));
+    assert!(after_success.contains(&retry_entry));
+
+    let repeated_entry = AuditLogEntry {
+        id: AuditLogEntryId::new(),
+        ..retry_entry
+    };
+    assert!(
+        !repo
+            .delete_with_audit(&original, &repeated_entry)
+            .await
+            .unwrap()
+    );
+    assert_eq!(audit.list_by_tenant(tenant).await.unwrap(), after_success);
+
+    println!("Failed audit preserved the flow and quota usage.");
+    println!("Retry deleted the flow with one additional audit.");
+    println!("Repeated deletion produced no additional audit.");
+}

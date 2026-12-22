@@ -1332,3 +1332,187 @@ async fn postgres_audited_update_rejects_missing_or_mismatched_flow() {
         "an update must not create a missing flow"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires dedicated migrated PostgreSQL quota test database"]
+async fn postgres_audit_failure_preserves_deleted_flow() {
+    use application::commands::DeleteApiFlow;
+    use application::use_cases::DeleteApiFlowUseCase;
+    use domain::shared::types::{AuthenticatedUser, Role, TenantContext};
+
+    async fn snapshot(pool: &PgPool, id: Uuid) -> Option<serde_json::Value> {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object(
+                'flow', to_jsonb(f),
+                'steps', (
+                    SELECT COALESCE(
+                        jsonb_agg(to_jsonb(s) ORDER BY s.id), '[]'::jsonb
+                    )
+                    FROM api_flow_steps s WHERE s.api_flow_id = f.id
+                ),
+                'assertions', (
+                    SELECT COALESCE(
+                        jsonb_agg(to_jsonb(a) ORDER BY a.id), '[]'::jsonb
+                    )
+                    FROM monitor_assertions a
+                    JOIN api_flow_steps s ON s.id = a.api_flow_step_id
+                    WHERE s.api_flow_id = f.id
+                )
+            ) FROM api_flows f WHERE f.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    let fixture = Fixture::new().await;
+    let original = fixture.flow().await;
+    fixture.flows.save(&original).await.unwrap();
+
+    let before = snapshot(&fixture.pool, original.id.0).await;
+    assert!(before.is_some());
+    assert_eq!(fixture.count().await, 1);
+
+    let missing_actor = UserId(Uuid::new_v4());
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+        .bind(missing_actor.0)
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
+    assert!(!exists);
+
+    let authenticated = AuthenticatedUser::new(
+        missing_actor,
+        Role::Owner,
+        TenantContext::with_actor(fixture.tenant, missing_actor),
+    );
+
+    let error = DeleteApiFlowUseCase::new(
+        fixture.flows.clone(),
+        PostgresMonitorRepository::new(fixture.pool.clone()),
+    )
+    .execute(
+        DeleteApiFlow {
+            id: original.id,
+            monitor_id: original.monitor_id,
+        },
+        authenticated,
+    )
+    .await
+    .expect_err("audit insertion failure must reject deletion");
+
+    let database_error = error
+        .downcast_ref::<sqlx::Error>()
+        .expect("original SQLx error must remain accessible")
+        .as_database_error()
+        .expect("expected an audit foreign-key violation");
+
+    assert_eq!(database_error.code().as_deref(), Some("23503"));
+    assert_eq!(
+        database_error.constraint(),
+        Some("audit_log_actor_user_id_fkey")
+    );
+
+    let after = snapshot(&fixture.pool, original.id.0).await;
+    let audit_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE tenant_id = $1")
+            .bind(fixture.tenant.0)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+
+    println!("Flow present after audit failure: {}", after.is_some());
+    println!("Original stored rows preserved: {}", before == after);
+    println!("Persisted audit entries: {audit_count}");
+
+    assert_eq!(
+        before, after,
+        "audit failure must roll back deletion of the flow and its children"
+    );
+    assert_eq!(audit_count, 0);
+    assert_eq!(fixture.count().await, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated migrated PostgreSQL quota test database"]
+async fn postgres_successful_deletion_removes_steps_and_audits_once() {
+    use application::commands::DeleteApiFlow;
+    use application::use_cases::DeleteApiFlowUseCase;
+    use domain::shared::types::{AuthenticatedUser, Role, TenantContext};
+
+    let fixture = Fixture::new().await;
+    let original = fixture.flow().await;
+    fixture.flows.save(&original).await.unwrap();
+
+    let deletion = DeleteApiFlowUseCase::new(
+        fixture.flows.clone(),
+        PostgresMonitorRepository::new(fixture.pool.clone()),
+    );
+
+    let owner = || {
+        AuthenticatedUser::new(
+            fixture.user,
+            Role::Owner,
+            TenantContext::with_actor(fixture.tenant, fixture.user),
+        )
+    };
+
+    let command = DeleteApiFlow {
+        id: original.id,
+        monitor_id: original.monitor_id,
+    };
+
+    assert!(deletion.execute(command, owner()).await.unwrap());
+    assert!(
+        fixture
+            .flows
+            .find_by_id(original.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fixture.count().await, 0);
+
+    let steps: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM api_flow_steps WHERE api_flow_id = $1")
+            .bind(original.id.0)
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+    assert_eq!(steps, 0);
+
+    assert!(
+        !deletion.execute(command, owner()).await.unwrap(),
+        "repeated deletion must report the flow as absent"
+    );
+
+    let audits: Vec<(Uuid, Option<Uuid>, String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT actor_user_id, tenant_id, action, target_id, metadata
+             FROM audit_log WHERE tenant_id = $1",
+    )
+    .bind(fixture.tenant.0)
+    .fetch_all(&fixture.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(audits.len(), 1);
+    let (actor, tenant, action, target, metadata) = &audits[0];
+    assert_eq!(*actor, fixture.user.0);
+    assert_eq!(*tenant, Some(fixture.tenant.0));
+    assert_eq!(action, "ApiFlowDeleted");
+    assert_eq!(target, &original.id.0.to_string());
+    assert_eq!(metadata["monitor_id"], original.monitor_id.0.to_string());
+
+    assert!(
+        PostgresMonitorRepository::new(fixture.pool.clone())
+            .find_by_id(original.monitor_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "deleting a flow must preserve its monitor"
+    );
+
+    println!("Deleted flow and child steps. Quota usage: 0.");
+    println!("Exactly one deletion audit persisted across two attempts.");
+}

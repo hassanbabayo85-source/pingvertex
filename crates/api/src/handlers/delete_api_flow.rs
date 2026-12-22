@@ -41,7 +41,6 @@ pub async fn delete_api_flow(
     let use_case = DeleteApiFlowUseCase::new(
         state.api_flow_repository.clone(),
         state.monitor_repository.clone(),
-        state.audit_log_entry_repository.clone(),
     );
 
     let deleted = use_case

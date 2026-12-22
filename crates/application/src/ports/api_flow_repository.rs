@@ -53,6 +53,11 @@ pub trait ApiFlowRepository: Send + Sync {
     /// Failure must preserve the original flow, children and audit history.
     async fn update_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool>;
 
+    /// Deletes the matching flow and its children with an audit atomically.
+    /// Matches flow ID, tenant and monitor. Returns false if absent.
+    /// An audit failure must preserve all original stored rows.
+    async fn delete_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool>;
+
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool>;
 
     /// SECURITY (P0): tenant-scoped delete — deletes only if the
@@ -114,6 +119,10 @@ where
 
     async fn update_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool> {
         (**self).update_with_audit(flow, entry).await
+    }
+
+    async fn delete_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool> {
+        (**self).delete_with_audit(flow, entry).await
     }
 
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool> {

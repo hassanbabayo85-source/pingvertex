@@ -131,6 +131,39 @@ impl ApiFlowRepository for InMemoryApiFlowRepository {
         Ok(true)
     }
 
+    async fn delete_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool> {
+        if entry.tenant_id != Some(flow.tenant_id)
+            || entry.target_id != flow.id.0.to_string()
+            || !matches!(&entry.action, domain::AuditAction::ApiFlowDeleted)
+        {
+            return Err("audit entry does not match API flow deletion".into());
+        }
+
+        let audit = self.audit.as_ref().ok_or_else(|| {
+            std::io::Error::other("in-memory API flow audit repository is not configured")
+        })?;
+
+        let mut flows = self
+            .flows
+            .write()
+            .map_err(|_| std::io::Error::other("in-memory API flow lock poisoned"))?;
+
+        let Some(stored) = flows.get(&flow.id) else {
+            return Ok(false);
+        };
+
+        if stored.tenant_id != flow.tenant_id || stored.monitor_id != flow.monitor_id {
+            return Ok(false);
+        }
+
+        // Match creation and update lock order, flow then audit storage.
+        audit.insert_with_resource(entry, || {
+            flows.remove(&flow.id);
+        })?;
+
+        Ok(true)
+    }
+
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool> {
         Ok(self.flows.write().unwrap().remove(&id).is_some())
     }

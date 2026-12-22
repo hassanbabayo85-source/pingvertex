@@ -482,6 +482,14 @@ mod insert_conflict_regression {
             Err(std::io::Error::other("unexpected audited update during creation").into())
         }
 
+        async fn delete_with_audit(
+            &self,
+            _flow: &ApiFlow,
+            _entry: &domain::AuditLogEntry,
+        ) -> RepoResult<bool> {
+            Err(std::io::Error::other("unexpected audited deletion during creation").into())
+        }
+
         async fn delete(&self, _id: ApiFlowId) -> RepoResult<bool> {
             panic!("unexpected deletion during creation")
         }

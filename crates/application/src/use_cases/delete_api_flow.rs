@@ -1,11 +1,11 @@
-use std::{error::Error, sync::Arc};
+use std::error::Error;
 
 use chrono::Utc;
 use serde_json::json;
 
 use crate::{
     commands::DeleteApiFlow,
-    ports::{ApiFlowRepository, AuditLogEntryRepository, MonitorRepository},
+    ports::{ApiFlowRepository, MonitorRepository},
 };
 use domain::{
     AuditAction, AuditLogEntry, AuditLogEntryId,
@@ -18,7 +18,6 @@ pub type UseCaseResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 pub struct DeleteApiFlowUseCase<R, M> {
     api_flow_repository: R,
     monitor_repository: M,
-    audit_log_entry_repository: Arc<dyn AuditLogEntryRepository>,
 }
 
 impl<R, M> DeleteApiFlowUseCase<R, M>
@@ -26,15 +25,10 @@ where
     R: ApiFlowRepository,
     M: MonitorRepository,
 {
-    pub fn new(
-        api_flow_repository: R,
-        monitor_repository: M,
-        audit_log_entry_repository: Arc<dyn AuditLogEntryRepository>,
-    ) -> Self {
+    pub fn new(api_flow_repository: R, monitor_repository: M) -> Self {
         Self {
             api_flow_repository,
             monitor_repository,
-            audit_log_entry_repository,
         }
     }
 
@@ -69,30 +63,24 @@ where
             None => return Ok(false),
         };
 
-        if flow.monitor_id != command.monitor_id {
+        if flow.monitor_id != command.monitor_id || flow.tenant_id != tenant_id {
             return Ok(false);
         }
 
-        let deleted = self
-            .api_flow_repository
-            .delete_for_tenant(command.id, tenant_id)
-            .await?;
+        let entry = AuditLogEntry {
+            id: AuditLogEntryId::new(),
+            actor_user_id: user_id,
+            tenant_id: Some(tenant_id),
+            action: AuditAction::ApiFlowDeleted,
+            target_id: flow.id.0.to_string(),
+            metadata: json!({
+                "monitor_id": flow.monitor_id.0.to_string(),
+            }),
+            created_at: Utc::now(),
+        };
 
-        if deleted {
-            let entry = AuditLogEntry {
-                id: AuditLogEntryId::new(),
-                actor_user_id: user_id,
-                tenant_id: Some(tenant_id),
-                action: AuditAction::ApiFlowDeleted,
-                target_id: flow.id.0.to_string(),
-                metadata: json!({
-                    "monitor_id": flow.monitor_id.0.to_string(),
-                }),
-                created_at: Utc::now(),
-            };
-            self.audit_log_entry_repository.create(&entry).await?;
-        }
-
-        Ok(deleted)
+        self.api_flow_repository
+            .delete_with_audit(&flow, &entry)
+            .await
     }
 }

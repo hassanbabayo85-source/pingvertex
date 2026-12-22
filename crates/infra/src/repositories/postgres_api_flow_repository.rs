@@ -821,6 +821,36 @@ impl ApiFlowRepository for PostgresApiFlowRepository {
         self.update_with_optional_audit(flow, Some(entry)).await
     }
 
+    async fn delete_with_audit(&self, flow: &ApiFlow, entry: &AuditLogEntry) -> RepoResult<bool> {
+        if entry.tenant_id != Some(flow.tenant_id)
+            || entry.target_id != flow.id.0.to_string()
+            || !matches!(&entry.action, domain::AuditAction::ApiFlowDeleted)
+        {
+            return Err("audit entry does not match API flow deletion".into());
+        }
+
+        let mut tx = self.pool.begin().await?;
+
+        let result = sqlx::query(
+            "DELETE FROM api_flows
+             WHERE id = $1 AND tenant_id = $2 AND monitor_id = $3",
+        )
+        .bind(flow.id.0)
+        .bind(flow.tenant_id.0)
+        .bind(flow.monitor_id.0)
+        .execute(&mut *tx)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+
+        PostgresAuditLogEntryRepository::insert_with_executor(&mut *tx, entry).await?;
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn delete(&self, id: ApiFlowId) -> RepoResult<bool> {
         // ON DELETE CASCADE (migration 0014) removes the flow's api_flow_steps,
         // which in turn cascades the deletion of their monitor_assertions rows.
