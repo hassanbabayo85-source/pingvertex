@@ -16,3 +16,7 @@ tokio.workspace = true
 # re-exports as `reqwest::Url`) — deliberately NOT depending on reqwest here
 # so `shared` stays a lightweight leaf crate with no HTTP client of its own.
 url = "2.5.8"
+
+[dev-dependencies]
+time.workspace = true
+serde_json.workspace = true
