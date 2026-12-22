@@ -1,9 +1,9 @@
 use application::ports::HelpArticleRepository;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use domain::entities::HelpArticle;
 use domain::enums::HelpArticleStatus;
 use domain::shared::ids::{HelpArticleId, HelpCategoryId};
+use shared::time::Timestamp;
 use sqlx::{FromRow, PgPool};
 use std::error::Error;
 use uuid::Uuid;
@@ -29,8 +29,8 @@ struct HelpArticleRow {
     slug: String,
     content: String,
     status: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
 }
 
 impl HelpArticleRow {

@@ -17,8 +17,10 @@ pub struct HelpArticleResponse {
     pub slug: String,
     pub content: String,
     pub status: String,
-    pub created_at: String,
-    pub updated_at: String,
+    #[serde(serialize_with = "shared::time::rfc3339::serialize_numeric_offset")]
+    pub created_at: shared::time::Timestamp,
+    #[serde(serialize_with = "shared::time::rfc3339::serialize_numeric_offset")]
+    pub updated_at: shared::time::Timestamp,
 }
 
 impl From<domain::entities::HelpCategory> for HelpCategoryResponse {
@@ -42,8 +44,40 @@ impl From<domain::entities::HelpArticle> for HelpArticleResponse {
             slug: a.slug,
             content: a.content,
             status: a.status.as_str().to_string(),
-            created_at: a.created_at.to_rfc3339(),
-            updated_at: a.updated_at.to_rfc3339(),
+            created_at: a.created_at,
+            updated_at: a.updated_at,
         }
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+    use domain::entities::{CreateHelpArticle, HelpArticle};
+    use domain::enums::HelpArticleStatus;
+    use domain::shared::ids::{HelpArticleId, HelpCategoryId};
+    use shared::time::Timestamp;
+
+    #[test]
+    fn help_article_response_preserves_legacy_numeric_utc_offset() {
+        let mut article = HelpArticle::create(CreateHelpArticle {
+            id: HelpArticleId::new(),
+            category_id: HelpCategoryId::new(),
+            title: "Getting started".into(),
+            slug: "getting-started".into(),
+            content: "Monitor setup".into(),
+            status: HelpArticleStatus::Published,
+        })
+        .unwrap();
+
+        article.created_at = Timestamp::from_unix_timestamp_nanos(100_000_000).unwrap();
+
+        article.updated_at = Timestamp::from_unix_timestamp_nanos(1_123_400_000).unwrap();
+
+        let json = serde_json::to_value(HelpArticleResponse::from(article)).unwrap();
+
+        assert_eq!(json["created_at"], "1970-01-01T00:00:00.100+00:00");
+
+        assert_eq!(json["updated_at"], "1970-01-01T00:00:01.123400+00:00");
     }
 }

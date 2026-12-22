@@ -1,8 +1,8 @@
 use application::ports::HelpCategoryRepository;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use domain::entities::HelpCategory;
 use domain::shared::ids::HelpCategoryId;
+use shared::time::Timestamp;
 use sqlx::{FromRow, PgPool};
 use std::error::Error;
 use uuid::Uuid;
@@ -27,8 +27,8 @@ struct HelpCategoryRow {
     slug: String,
     description: String,
     sort_order: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
 }
 
 impl HelpCategoryRow {

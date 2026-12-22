@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use ::shared::time::{Timestamp, utc_now};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::DomainError;
@@ -22,8 +22,10 @@ pub struct HelpCategory {
     pub slug: String,
     pub description: String,
     pub sort_order: i32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub created_at: Timestamp,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub updated_at: Timestamp,
 }
 
 impl HelpCategory {
@@ -60,7 +62,7 @@ impl HelpCategory {
             return Err(DomainError::InvalidHelpCategorySlug);
         }
 
-        let now = Utc::now();
+        let now = utc_now();
 
         Ok(Self {
             id: input.id,
