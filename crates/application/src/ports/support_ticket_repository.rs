@@ -36,7 +36,7 @@ pub trait SupportTicketRepository: Send + Sync {
     ) -> RepoResult<Page<SupportTicket>> {
         let all = self.list_user_tickets(tenant_id, user_id).await?;
         Ok(paginate_in_memory(all, page, |t| {
-            Cursor::new(t.created_at, t.id.0)
+            Cursor::from_timestamp(t.created_at, t.id.0)
         }))
     }
 
@@ -48,7 +48,7 @@ pub trait SupportTicketRepository: Send + Sync {
     ) -> RepoResult<Page<SupportTicket>> {
         let all = self.list_tenant_tickets(tenant_id).await?;
         Ok(paginate_in_memory(all, page, |t| {
-            Cursor::new(t.created_at, t.id.0)
+            Cursor::from_timestamp(t.created_at, t.id.0)
         }))
     }
 }

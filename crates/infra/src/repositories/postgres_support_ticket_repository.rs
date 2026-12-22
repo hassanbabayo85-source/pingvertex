@@ -1,10 +1,10 @@
 use application::pagination::{Cursor, Page, PageRequest};
 use application::ports::SupportTicketRepository;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use domain::entities::{SupportMessage, SupportTicket};
 use domain::enums::{SupportCategory, SupportTicketStatus};
 use domain::shared::ids::{SupportMessageId, SupportTicketId, TenantId, UserId};
+use shared::time::Timestamp;
 use sqlx::{FromRow, PgPool};
 use std::error::Error;
 use uuid::Uuid;
@@ -31,8 +31,8 @@ struct SupportTicketRow {
     subject: String,
     category: String,
     status: String,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
 }
 
 impl SupportTicketRow {
@@ -65,7 +65,7 @@ struct SupportMessageRow {
     ticket_id: Uuid,
     author_id: Uuid,
     message: String,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 impl SupportMessageRow {
@@ -150,7 +150,7 @@ impl SupportTicketRepository for PostgresSupportTicketRepository {
             .collect::<RepoResult<Vec<_>>>()?;
 
         Ok(Page::from_rows(items, page.limit, |t| {
-            Cursor::new(t.created_at, t.id.0)
+            Cursor::from_timestamp(t.created_at, t.id.0)
         }))
     }
 
@@ -189,7 +189,7 @@ impl SupportTicketRepository for PostgresSupportTicketRepository {
             .collect::<RepoResult<Vec<_>>>()?;
 
         Ok(Page::from_rows(items, page.limit, |t| {
-            Cursor::new(t.created_at, t.id.0)
+            Cursor::from_timestamp(t.created_at, t.id.0)
         }))
     }
 

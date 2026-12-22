@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use ::shared::time::{Timestamp, utc_now};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::DomainError;
@@ -20,7 +20,8 @@ pub struct SupportMessage {
     pub ticket_id: SupportTicketId,
     pub author_id: UserId,
     pub message: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub created_at: Timestamp,
 }
 
 impl SupportMessage {
@@ -41,7 +42,7 @@ impl SupportMessage {
             ticket_id: input.ticket_id,
             author_id: input.author_id,
             message: message.to_owned(),
-            created_at: Utc::now(),
+            created_at: utc_now(),
         })
     }
 }

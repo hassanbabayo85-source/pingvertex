@@ -43,6 +43,16 @@ impl Cursor {
         Self { created_at, id }
     }
 
+    /// Bridge native timestamps into the legacy shared cursor during
+    /// migration, preserving the instant and existing cursor encoding.
+    pub fn from_timestamp(created_at: shared::time::Timestamp, id: Uuid) -> Self {
+        let legacy =
+            DateTime::<Utc>::from_timestamp(created_at.unix_timestamp(), created_at.nanosecond())
+                .expect("native timestamp must fit the legacy UTC representation");
+
+        Self::new(legacy, id)
+    }
+
     /// Encode into the opaque string clients echo back.
     ///
     /// The `v1:` prefix is a version tag: if the encoding ever needs to
@@ -235,6 +245,33 @@ mod tests {
         let encoded = original.encode();
         let decoded = Cursor::decode(&encoded).expect("must decode");
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn native_timestamp_preserves_legacy_cursor_encoding() {
+        let id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+
+        for nanos in [-1_001i128, 0, 123_400_000] {
+            let timestamp = shared::time::Timestamp::from_unix_timestamp_nanos(nanos).unwrap();
+
+            let native = Cursor::from_timestamp(timestamp, id);
+
+            let legacy = Cursor::new(
+                DateTime::<Utc>::from_timestamp(timestamp.unix_timestamp(), timestamp.nanosecond())
+                    .unwrap(),
+                id,
+            );
+
+            assert_eq!(native, legacy);
+            assert_eq!(native.encode(), legacy.encode());
+
+            if nanos == -1_001 {
+                assert_eq!(
+                    native.encode(),
+                    "v1:-2:550e8400-e29b-41d4-a716-446655440000"
+                );
+            }
+        }
     }
 
     #[test]

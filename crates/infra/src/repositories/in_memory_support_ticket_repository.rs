@@ -86,7 +86,7 @@ impl SupportTicketRepository for InMemorySupportTicketRepository {
     ) -> R<()> {
         if let Some(ticket) = self.tickets.lock().unwrap().get_mut(&id) {
             ticket.status = status;
-            ticket.updated_at = chrono::Utc::now();
+            ticket.updated_at = shared::time::utc_now();
         }
         Ok(())
     }

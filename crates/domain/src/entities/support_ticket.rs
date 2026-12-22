@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use ::shared::time::{Timestamp, utc_now};
 use serde::{Deserialize, Serialize};
 
 use crate::enums::{SupportCategory, SupportTicketStatus};
@@ -27,8 +27,10 @@ pub struct SupportTicket {
     pub subject: String,
     pub category: SupportCategory,
     pub status: SupportTicketStatus,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub created_at: Timestamp,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub updated_at: Timestamp,
 }
 
 impl SupportTicket {
@@ -53,7 +55,7 @@ impl SupportTicket {
             return Err(DomainError::SupportTicketNumberTooLong);
         }
 
-        let now = Utc::now();
+        let now = utc_now();
 
         Ok(Self {
             id: input.id,
@@ -77,7 +79,7 @@ impl SupportTicket {
             ));
         }
         self.status = target;
-        self.updated_at = Utc::now();
+        self.updated_at = utc_now();
         Ok(())
     }
 }
