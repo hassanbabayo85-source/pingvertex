@@ -678,17 +678,14 @@ async fn update_cannot_exceed_tenant_api_flow_step_limit() {
         other => panic!("unexpected creation error: {other:?}"),
     }
 
-    let audit_before = fixture
-        .audit
-        .list_by_tenant(fixture.tenant)
-        .await
-        .unwrap();
+    let audit_before = fixture.audit.list_by_tenant(fixture.tenant).await.unwrap();
 
     let update = UpdateApiFlowUseCase::new(
         fixture.flows.clone(),
         fixture.monitors.clone(),
         fixture.audit.clone(),
-    );
+    )
+    .with_resource_limit_resolver(fixture.resolver.clone());
 
     let command = UpdateApiFlow {
         id: original.id,
@@ -705,11 +702,7 @@ async fn update_cannot_exceed_tenant_api_flow_step_limit() {
         .unwrap()
         .expect("original flow must remain persisted");
 
-    let audit_after = fixture
-        .audit
-        .list_by_tenant(fixture.tenant)
-        .await
-        .unwrap();
+    let audit_after = fixture.audit.list_by_tenant(fixture.tenant).await.unwrap();
 
     let update_audits = audit_after
         .iter()
@@ -725,10 +718,16 @@ async fn update_cannot_exceed_tenant_api_flow_step_limit() {
     println!("Update audit entries: {update_audits}");
     println!("Update returned an error: {}", result.is_err());
 
-    assert!(
-        result.is_err(),
-        "updating an API flow must enforce the tenant step limit"
-    );
+    let error = result.expect_err("updating an API flow must enforce the tenant step limit");
+    let limit = error
+        .downcast_ref::<application::errors::ResourceLimitError>()
+        .expect("update must return a structured step quota error");
+
+    assert_eq!(limit.quota, MAX_API_FLOW_STEPS);
+    assert_eq!(limit.allowed, 2);
+    assert_eq!(limit.current, 3);
+    assert_eq!(limit.action, "reduce_steps_or_increase_limit");
+    assert_eq!(limit.code(), "resource_limit_reached");
 
     assert_eq!(
         persisted.steps().len(),
@@ -753,7 +752,127 @@ async fn update_cannot_exceed_tenant_api_flow_step_limit() {
     );
 
     assert_eq!(
-        fixture.flow_count().await, 1,
+        fixture.flow_count().await,
+        1,
         "a rejected update must preserve tenant flow usage"
+    );
+}
+
+#[tokio::test]
+async fn update_at_step_limit_succeeds_when_creation_quota_is_full() {
+    use application::commands::UpdateApiFlow;
+    use application::use_cases::UpdateApiFlowUseCase;
+
+    let fixture = Fixture::new(1, 2);
+    let monitor = fixture.create_monitor("Full creation quota").await;
+    let original = fixture
+        .use_case()
+        .execute(request(monitor, 1), fixture.owner())
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.flow_count().await, 1);
+
+    let updated = UpdateApiFlowUseCase::new(
+        fixture.flows.clone(),
+        fixture.monitors.clone(),
+        fixture.audit.clone(),
+    )
+    .with_resource_limit_resolver(fixture.resolver.clone())
+    .execute(
+        UpdateApiFlow {
+            id: original.id,
+            monitor_id: monitor,
+            steps: request(monitor, 2).steps,
+        },
+        fixture.owner(),
+    )
+    .await
+    .expect("a full creation quota must allow an existing flow update")
+    .expect("existing flow must be found");
+
+    assert_eq!(updated.id, original.id);
+    assert_eq!(updated.created_at, original.created_at);
+    assert_eq!(updated.steps().len(), 2);
+
+    let stored = fixture
+        .flows
+        .find_by_id(original.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.steps().len(), 2);
+    assert_eq!(fixture.flow_count().await, 1);
+    assert_eq!(fixture.creation_audit_count().await, 1);
+
+    let entries = fixture.audit.list_by_tenant(fixture.tenant).await.unwrap();
+    let updates: Vec<_> = entries
+        .iter()
+        .filter(|entry| matches!(entry.action, AuditAction::ApiFlowUpdated))
+        .collect();
+
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].actor_user_id, fixture.user);
+    assert_eq!(updates[0].tenant_id, Some(fixture.tenant));
+    assert_eq!(updates[0].target_id, original.id.0.to_string());
+    assert_eq!(updates[0].metadata["steps"], 2);
+}
+
+#[tokio::test]
+async fn update_without_resolver_preserves_flow_and_audit() {
+    use application::commands::UpdateApiFlow;
+    use application::use_cases::UpdateApiFlowUseCase;
+
+    let fixture = Fixture::new(2, 2);
+    let monitor = fixture.create_monitor("Missing update resolver").await;
+    let original = fixture
+        .use_case()
+        .execute(request(monitor, 1), fixture.owner())
+        .await
+        .unwrap();
+
+    let audit_before = fixture.audit.list_by_tenant(fixture.tenant).await.unwrap();
+
+    let error = UpdateApiFlowUseCase::new(
+        fixture.flows.clone(),
+        fixture.monitors.clone(),
+        fixture.audit.clone(),
+    )
+    .execute(
+        UpdateApiFlow {
+            id: original.id,
+            monitor_id: monitor,
+            steps: request(monitor, 2).steps,
+        },
+        fixture.owner(),
+    )
+    .await
+    .expect_err("missing resolver must reject the update");
+
+    let configuration_error = error
+        .downcast_ref::<std::io::Error>()
+        .expect("expected a configuration error");
+
+    assert_eq!(
+        configuration_error.to_string(),
+        "resource limit resolver is not configured"
+    );
+
+    let stored = fixture
+        .flows
+        .find_by_id(original.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.id, original.id);
+    assert_eq!(stored.monitor_id, original.monitor_id);
+    assert_eq!(stored.tenant_id, original.tenant_id);
+    assert_eq!(stored.steps().len(), 1);
+    assert_eq!(stored.created_at, original.created_at);
+    assert_eq!(stored.updated_at, original.updated_at);
+    assert_eq!(fixture.flow_count().await, 1);
+    assert_eq!(
+        fixture.audit.list_by_tenant(fixture.tenant).await.unwrap(),
+        audit_before
     );
 }

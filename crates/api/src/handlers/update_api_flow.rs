@@ -1,7 +1,9 @@
 use axum::extract::{Extension, Json, Path, State};
 use tracing::info;
 
-use application::{commands::UpdateApiFlow, use_cases::UpdateApiFlowUseCase};
+use application::{
+    commands::UpdateApiFlow, errors::ResourceLimitError, use_cases::UpdateApiFlowUseCase,
+};
 use domain::shared::ids::ApiFlowId;
 use domain::shared::policies::{AuthorizationPolicy, TenantOwned};
 use domain::shared::types::AuthenticatedUser;
@@ -45,7 +47,8 @@ pub async fn update_api_flow(
         state.api_flow_repository.clone(),
         state.monitor_repository.clone(),
         state.audit_log_entry_repository.clone(),
-    );
+    )
+    .with_resource_limit_resolver(state.resource_limit_resolver.clone());
 
     let flow = use_case
         .execute(
@@ -57,7 +60,12 @@ pub async fn update_api_flow(
             authenticated_user,
         )
         .await
-        .map_err(|err| ApiError::forbidden_or_internal("failed to update api flow", err))?
+        .map_err(|err| {
+            if let Some(limit) = err.downcast_ref::<ResourceLimitError>() {
+                return ApiError::from_resource_limit(limit.clone());
+            }
+            ApiError::forbidden_or_internal("failed to update api flow", err)
+        })?
         .ok_or_else(|| ApiError::not_found("api flow not found"))?;
 
     Ok(Json(ApiFlowHttpResponse::from(flow)))

@@ -6,11 +6,12 @@ use serde_json::json;
 use crate::{
     commands::UpdateApiFlow,
     dto::{ApiFlowStepInput, ExtractSourceInput},
-    ports::{ApiFlowRepository, AuditLogEntryRepository, MonitorRepository},
+    errors::ResourceLimitError,
+    ports::{ApiFlowRepository, AuditLogEntryRepository, MonitorRepository, ResourceLimitResolver},
 };
 use domain::{
     AuditAction, AuditLogEntry, AuditLogEntryId, ExtractSource,
-    entities::{ApiFlow, ApiFlowStep, Assertion},
+    entities::{ApiFlow, ApiFlowStep, Assertion, MAX_API_FLOW_STEPS},
     shared::policies::{AuthorizationPolicy, TenantOwned},
     shared::types::{AuthenticatedUser, Permission},
     value_objects::{FlowHeader, FlowStepName, VariableExtraction},
@@ -22,6 +23,7 @@ pub struct UpdateApiFlowUseCase<R, M> {
     api_flow_repository: R,
     monitor_repository: M,
     audit_log_entry_repository: Arc<dyn AuditLogEntryRepository>,
+    resource_limit_resolver: Option<Arc<dyn ResourceLimitResolver>>,
 }
 
 impl<R, M> UpdateApiFlowUseCase<R, M>
@@ -38,7 +40,17 @@ where
             api_flow_repository,
             monitor_repository,
             audit_log_entry_repository,
+            resource_limit_resolver: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_resource_limit_resolver(
+        mut self,
+        resolver: Arc<dyn ResourceLimitResolver>,
+    ) -> Self {
+        self.resource_limit_resolver = Some(resolver);
+        self
     }
 
     pub async fn execute(
@@ -72,8 +84,24 @@ where
             None => return Ok(None),
         };
 
-        if existing.monitor_id != command.monitor_id {
+        if existing.monitor_id != command.monitor_id || existing.tenant_id != tenant_id {
             return Ok(None);
+        }
+
+        let resolver = self
+            .resource_limit_resolver
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("resource limit resolver is not configured"))?;
+        let limits = resolver.resolve(tenant_id).await?;
+
+        if command.steps.len() as u64 > u64::from(limits.max_api_flow_steps) {
+            return Err(ResourceLimitError::new(
+                MAX_API_FLOW_STEPS,
+                command.steps.len() as u64,
+                u64::from(limits.max_api_flow_steps),
+                "reduce_steps_or_increase_limit",
+            )
+            .into());
         }
 
         // The existing flow is passed in so the original secrets can be carried over when ***REDACTED*** is submitted.
