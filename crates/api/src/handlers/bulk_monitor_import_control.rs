@@ -56,7 +56,7 @@ async fn control_job(
             "job_id": job_id,
             "action": if pause { "pause" } else { "resume" },
         }),
-        created_at: chrono::Utc::now(),
+        created_at: shared::time::utc_now(),
     };
     state
         .audit_log_entry_repository

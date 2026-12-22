@@ -104,7 +104,7 @@ impl BulkMonitorActionWorker {
             tenant_id: Some(domain::TenantId(job.tenant_id)), action: audit_action,
             target_id: if job.all { format!("tenant:{}", job.tenant_id) } else { format!("bulk-job:{}", job.id) },
             metadata: serde_json::json!({"bulk":true,"action":job.action,"scope":if job.all{"all"}else{"selected"},"affected":affected,"reason":job.reason,"job_id":job.id}),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         }).await?;
         if !self.jobs.complete(job.id, worker_id, affected).await? {
             return Err("bulk action job lease was lost before completion".into());

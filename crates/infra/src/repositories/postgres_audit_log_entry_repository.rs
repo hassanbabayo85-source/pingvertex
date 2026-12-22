@@ -2,12 +2,12 @@ use std::error::Error;
 
 use application::ports::{AuditLogCursor, AuditLogEntryRepository, AuditLogFilter, AuditLogPage};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use domain::{
     AuditLogEntry,
     enums::AuditAction,
     shared::ids::{AuditLogEntryId, TenantId, UserId},
 };
+use shared::time::Timestamp;
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
@@ -70,7 +70,7 @@ struct AuditLogEntryRow {
     action: String,
     target_id: String,
     metadata: serde_json::Value,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
 }
 
 impl AuditLogEntryRow {

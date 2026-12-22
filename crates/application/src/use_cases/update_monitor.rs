@@ -1,6 +1,5 @@
 use std::{error::Error, sync::Arc};
 
-use chrono::Utc;
 use serde_json::json;
 
 use crate::{
@@ -156,7 +155,7 @@ where
                 "name": monitor.name.as_str(),
                 "is_public": monitor.is_public,
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository.create(&entry).await?;
 

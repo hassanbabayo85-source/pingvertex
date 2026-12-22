@@ -4,9 +4,9 @@ use axum::{
     extract::{Extension, Query, State},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Utc};
 use domain::shared::types::{AuthenticatedUser, Permission};
 use serde::{Deserialize, Serialize};
+use shared::time::Timestamp;
 use uuid::Uuid;
 
 const DEFAULT_LIMIT: u32 = 50;
@@ -20,8 +20,10 @@ pub struct AuditQuery {
     pub actor: Option<Uuid>,
     pub tenant: Option<Uuid>,
     pub target: Option<String>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
+    #[serde(default, with = "shared::time::rfc3339::option")]
+    pub from: Option<Timestamp>,
+    #[serde(default, with = "shared::time::rfc3339::option")]
+    pub to: Option<Timestamp>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEntryResponse {
@@ -31,7 +33,8 @@ pub struct AuditEntryResponse {
     pub action: String,
     pub target_id: String,
     pub metadata: serde_json::Value,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "shared::time::rfc3339")]
+    pub created_at: Timestamp,
     pub source: String,
 }
 #[derive(Debug, Serialize)]
@@ -41,7 +44,8 @@ pub struct AuditPageResponse {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CursorPayload {
-    pub(crate) created_at: DateTime<Utc>,
+    #[serde(with = "shared::time::rfc3339")]
+    pub(crate) created_at: Timestamp,
     pub(crate) id: Uuid,
 }
 
@@ -140,18 +144,54 @@ pub async fn tenant_audit(
     Ok(Json(AuditPageResponse { items, next_cursor }))
 }
 
-pub(crate) fn encode_cursor_payload(created_at: DateTime<Utc>, id: Uuid) -> String {
+pub(crate) fn encode_cursor_payload(created_at: Timestamp, id: Uuid) -> String {
     URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&CursorPayload { created_at, id }).expect("audit cursor serialization"),
     )
 }
 
 pub fn _validate_date_range(
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
+    from: Option<Timestamp>,
+    to: Option<Timestamp>,
 ) -> Result<(), ApiError> {
     if from.zip(to).is_some_and(|(a, b)| a >= b) {
         return Err(ApiError::bad_request("audit from must be earlier than to"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod timestamp_migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_audit_cursor_round_trips_without_encoding_changes() {
+        let id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+
+        let legacy = URL_SAFE_NO_PAD.encode(
+            br#"{"created_at":"1970-01-01T00:00:00.123400Z","id":"550e8400-e29b-41d4-a716-446655440000"}"#,
+        );
+
+        let decoded = decode_cursor(Some(&legacy)).unwrap().unwrap();
+
+        assert_eq!(decoded.id, id);
+        assert_eq!(decoded.created_at.unix_timestamp_nanos(), 123_400_000);
+
+        assert_eq!(
+            encode_cursor_payload(decoded.created_at, decoded.id),
+            legacy
+        );
+    }
+
+    #[test]
+    fn audit_query_normalizes_offset_and_accepts_missing_to() {
+        let uri: axum::http::Uri = "/audit?from=1970-01-01T01%3A00%3A00%2B01%3A00"
+            .parse()
+            .unwrap();
+
+        let Query(query) = Query::<AuditQuery>::try_from_uri(&uri).unwrap();
+
+        assert_eq!(query.from, Some(Timestamp::UNIX_EPOCH));
+        assert!(query.to.is_none());
+    }
 }

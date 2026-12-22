@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use shared::time::Timestamp;
 use std::{error::Error, sync::Arc};
 use uuid::Uuid;
 
@@ -16,13 +16,13 @@ pub struct AuditLogFilter {
     pub tenant_id: Option<TenantId>,
     pub action: Option<String>,
     pub target_id: Option<String>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
+    pub from: Option<Timestamp>,
+    pub to: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct AuditLogCursor {
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub id: Uuid,
 }
 

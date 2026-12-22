@@ -1234,7 +1234,6 @@ async fn postgres_successful_update_persists_one_audit_and_preserves_secret() {
 #[tokio::test]
 #[ignore = "requires dedicated migrated PostgreSQL quota test database"]
 async fn postgres_audited_update_rejects_missing_or_mismatched_flow() {
-    use chrono::Utc;
     use domain::{AuditAction, AuditLogEntry, AuditLogEntryId};
     use serde_json::json;
 
@@ -1294,7 +1293,7 @@ async fn postgres_audited_update_rejects_missing_or_mismatched_flow() {
             action: AuditAction::ApiFlowUpdated,
             target_id: candidate.id.0.to_string(),
             metadata: json!({"case": label}),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
 
         assert!(

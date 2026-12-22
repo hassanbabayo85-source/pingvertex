@@ -155,7 +155,7 @@ pub async fn confirm_bulk_monitor_import(
                 action: domain::AuditAction::BulkImportReplay,
                 target_id: format!("bulk-import:{}", existing_job.id),
                 metadata: json!({"replayed": true, "forecast_days": existing_forecast}),
-                created_at: chrono::Utc::now(),
+                created_at: shared::time::utc_now(),
             };
             state
                 .audit_log_entry_repository
@@ -297,7 +297,7 @@ pub async fn confirm_bulk_monitor_import(
             "replayed": replayed, "total_rows": job.total_rows, "valid_rows": job.valid_rows,
             "invalid_rows": job.invalid_rows,
         }),
-        created_at: chrono::Utc::now(),
+        created_at: shared::time::utc_now(),
     };
     state
         .audit_log_entry_repository

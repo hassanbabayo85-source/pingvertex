@@ -1,6 +1,5 @@
 use std::{error::Error, fmt, sync::Arc};
 
-use chrono::Utc;
 use domain::shared::policies::{AuthorizationPolicy, TenantOwned};
 use domain::shared::types::{AuthenticatedUser, Permission};
 use domain::{
@@ -231,7 +230,7 @@ impl CreateNotificationChannelUseCase {
             metadata: json!({
                 "monitor_id": channel.monitor_id.0.to_string(),
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository
             .create(&entry)

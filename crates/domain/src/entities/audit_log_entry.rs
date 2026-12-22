@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use ::shared::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::enums::AuditAction;
@@ -17,5 +17,6 @@ pub struct AuditLogEntry {
     pub action: AuditAction,
     pub target_id: String,
     pub metadata: serde_json::Value,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub created_at: Timestamp,
 }

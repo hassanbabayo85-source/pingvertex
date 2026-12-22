@@ -192,7 +192,7 @@ impl BulkMonitorImportWorker {
                         id: domain::AuditLogEntryId::new(), actor_user_id, tenant_id: Some(tenant_id), action,
                         target_id: format!("bulk-import:{}", job.id),
                         metadata: serde_json::json!({"created_rows": refreshed.created_rows, "failed_rows": refreshed.failed_rows, "invalid_rows": refreshed.invalid_rows}),
-                        created_at: Utc::now(),
+                        created_at: shared::time::utc_now(),
                     }).await;
                     tracing::info!(
                         job_id=%job.id,

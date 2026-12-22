@@ -23,7 +23,6 @@ use api::state::AppState;
 use application::ports::AuditLogEntryRepository;
 use axum::Json;
 use axum::extract::{Extension, Query, State};
-use chrono::{Duration, Utc};
 use domain::shared::ids::{AuditLogEntryId, TenantId, UserId};
 use domain::shared::types::{AuthenticatedUser, Role, TenantContext};
 use domain::{AuditAction, AuditLogEntry};
@@ -33,6 +32,7 @@ use infra::{
     NoopNotificationService, UuidIdGenerator,
 };
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 fn build_state(audit_repo: Arc<InMemoryAuditLogEntryRepository>) -> AppState {
@@ -55,7 +55,7 @@ fn build_state(audit_repo: Arc<InMemoryAuditLogEntryRepository>) -> AppState {
 async fn tenant_audit_pagination_walks_all_entries_exactly_once() {
     let user_id = UserId::new();
     let tenant_id = TenantId::new();
-    let base = Utc::now();
+    let base = shared::time::utc_now();
 
     let audit_repo: Arc<InMemoryAuditLogEntryRepository> =
         Arc::new(InMemoryAuditLogEntryRepository::new());
@@ -72,7 +72,7 @@ async fn tenant_audit_pagination_walks_all_entries_exactly_once() {
             action: AuditAction::MonitorCreated,
             target_id: target.clone(),
             metadata: serde_json::json!({"source": "generic", "i": i}),
-            created_at: base + Duration::seconds(i * 10),
+            created_at: base + Duration::from_secs(i as u64 * 10),
         };
         expected_targets.push(target);
         AuditLogEntryRepository::create(audit_repo.as_ref(), &entry)
@@ -177,7 +177,7 @@ async fn tenant_audit_actor_filter_applies() {
     let user_id = UserId::new();
     let other_user_id = UserId::new();
     let tenant_id = TenantId::new();
-    let base = Utc::now();
+    let base = shared::time::utc_now();
 
     let audit_repo: Arc<InMemoryAuditLogEntryRepository> =
         Arc::new(InMemoryAuditLogEntryRepository::new());
@@ -191,7 +191,7 @@ async fn tenant_audit_actor_filter_applies() {
             action: AuditAction::MonitorCreated,
             target_id: format!("mine-{i}"),
             metadata: serde_json::json!({}),
-            created_at: base + Duration::seconds(i),
+            created_at: base + Duration::from_secs(i as u64),
         };
         AuditLogEntryRepository::create(audit_repo.as_ref(), &entry)
             .await
@@ -207,7 +207,7 @@ async fn tenant_audit_actor_filter_applies() {
             action: AuditAction::MonitorCreated,
             target_id: format!("other-{i}"),
             metadata: serde_json::json!({}),
-            created_at: base + Duration::seconds(i),
+            created_at: base + Duration::from_secs(i as u64),
         };
         AuditLogEntryRepository::create(audit_repo.as_ref(), &entry)
             .await

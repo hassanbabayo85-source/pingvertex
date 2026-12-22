@@ -1,6 +1,5 @@
 use std::{error::Error, sync::Arc};
 
-use chrono::Utc;
 use serde_json::json;
 
 use crate::ports::{AuditLogEntryRepository, StatusPageRepository};
@@ -68,7 +67,7 @@ where
                 metadata: json!({
                     "subdomain": status_page.subdomain.as_str(),
                 }),
-                created_at: Utc::now(),
+                created_at: shared::time::utc_now(),
             };
             self.audit_log_entry_repository.create(&entry).await?;
         }

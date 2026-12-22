@@ -196,7 +196,11 @@ where
                 metadata: serde_json::json!({
                     "role": invitation.role,
                 }),
-                created_at: now,
+                created_at: shared::time::Timestamp::from_unix_timestamp_nanos(
+                    i128::from(now.timestamp()) * 1_000_000_000
+                        + i128::from(now.timestamp_subsec_nanos()),
+                )
+                .expect("current UTC timestamp is representable"),
             };
             audit
                 .create(&entry)

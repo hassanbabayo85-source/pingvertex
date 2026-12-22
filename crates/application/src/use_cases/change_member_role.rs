@@ -103,7 +103,7 @@ impl ChangeMemberRoleUseCase {
                         metadata: serde_json::json!({
                             "new_role": command.new_role,
                         }),
-                        created_at: chrono::Utc::now(),
+                        created_at: shared::time::utc_now(),
                     };
                     audit.create(&entry).await.map_err(MembershipError::Other)?;
                 }

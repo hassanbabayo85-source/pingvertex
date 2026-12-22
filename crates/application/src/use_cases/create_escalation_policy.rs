@@ -1,6 +1,5 @@
 use std::{error::Error, fmt, sync::Arc};
 
-use chrono::Utc;
 use domain::shared::policies::{AuthorizationPolicy, TenantOwned};
 use domain::shared::types::{AuthenticatedUser, Permission};
 use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, EscalationPolicy};
@@ -137,7 +136,7 @@ impl CreateEscalationPolicyUseCase {
                 "has_monitor": policy.monitor_id.is_some(),
                 "steps": policy.steps.len(),
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository
             .create(&entry)

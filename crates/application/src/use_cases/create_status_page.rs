@@ -1,6 +1,5 @@
 use std::{error::Error, fmt, sync::Arc};
 
-use chrono::Utc;
 use serde_json::json;
 
 use crate::{
@@ -190,7 +189,7 @@ where
                 "subdomain": status_page.subdomain.as_str(),
                 "monitor_count": status_page.monitor_ids.len(),
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository
             .create(&entry)

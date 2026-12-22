@@ -514,7 +514,6 @@ async fn duplicate_takes_precedence_over_exhausted_quota() {
 #[tokio::test]
 async fn audit_failure_preserves_flow_storage_and_allows_retry() {
     use application::ports::AuditLogEntryRepository;
-    use chrono::Utc;
     use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, UserId};
     use infra::InMemoryAuditLogEntryRepository;
     use serde_json::json;
@@ -544,7 +543,7 @@ async fn audit_failure_preserves_flow_storage_and_allows_retry() {
             "monitor_id": first_flow.monitor_id.0.to_string(),
             "steps": first_flow.steps().len(),
         }),
-        created_at: Utc::now(),
+        created_at: shared::time::utc_now(),
     };
 
     assert_eq!(repo.count_for_tenant(tenant).await.unwrap(), 0);
@@ -572,7 +571,7 @@ async fn audit_failure_preserves_flow_storage_and_allows_retry() {
             "monitor_id": second_flow.monitor_id.0.to_string(),
             "steps": second_flow.steps().len(),
         }),
-        created_at: Utc::now(),
+        created_at: shared::time::utc_now(),
         ..first_entry.clone()
     };
 
@@ -686,7 +685,6 @@ async fn audit_failure_preserves_flow_storage_and_allows_retry() {
 #[tokio::test]
 async fn update_audit_failure_preserves_original_flow_and_allows_retry() {
     use application::ports::AuditLogEntryRepository;
-    use chrono::Utc;
     use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, UserId};
     use infra::InMemoryAuditLogEntryRepository;
     use serde_json::json;
@@ -705,7 +703,7 @@ async fn update_audit_failure_preserves_original_flow_and_allows_retry() {
         action: AuditAction::ApiFlowUpdated,
         target_id: original.id.0.to_string(),
         metadata: json!({"reason": "existing audit history"}),
-        created_at: Utc::now(),
+        created_at: shared::time::utc_now(),
     };
     audit.create(&existing_entry).await.unwrap();
 
@@ -775,7 +773,6 @@ async fn update_audit_failure_preserves_original_flow_and_allows_retry() {
 #[tokio::test]
 async fn audited_update_rejects_missing_or_mismatched_flow() {
     use application::ports::AuditLogEntryRepository;
-    use chrono::Utc;
     use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, UserId};
     use infra::InMemoryAuditLogEntryRepository;
     use serde_json::json;
@@ -811,7 +808,7 @@ async fn audited_update_rejects_missing_or_mismatched_flow() {
             action: AuditAction::ApiFlowUpdated,
             target_id: candidate.id.0.to_string(),
             metadata: json!({"case": label}),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
 
         assert!(
@@ -847,7 +844,6 @@ async fn audited_update_rejects_missing_or_mismatched_flow() {
 #[tokio::test]
 async fn deletion_audit_failure_preserves_flow_and_allows_retry() {
     use application::ports::AuditLogEntryRepository;
-    use chrono::Utc;
     use domain::{AuditAction, AuditLogEntry, AuditLogEntryId, UserId};
     use infra::InMemoryAuditLogEntryRepository;
     use serde_json::json;
@@ -866,7 +862,7 @@ async fn deletion_audit_failure_preserves_flow_and_allows_retry() {
         action: AuditAction::ApiFlowDeleted,
         target_id: original.id.0.to_string(),
         metadata: json!({"reason": "existing audit history"}),
-        created_at: Utc::now(),
+        created_at: shared::time::utc_now(),
     };
     audit.create(&existing_entry).await.unwrap();
     let audit_before = audit.list_by_tenant(tenant).await.unwrap();

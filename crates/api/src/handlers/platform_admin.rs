@@ -158,7 +158,7 @@ pub async fn set_company_status(
             "old_state": old_state,
             "new_state": new_state,
         }),
-        created_at: chrono::Utc::now(),
+        created_at: shared::time::utc_now(),
     };
     s.audit_log_entry_repository
         .create(&entry)
@@ -244,7 +244,7 @@ pub async fn set_user_status(
             "old_state": old_state,
             "new_state": st.to_string(),
         }),
-        created_at: chrono::Utc::now(),
+        created_at: shared::time::utc_now(),
     };
     s.audit_log_entry_repository
         .create(&entry)
@@ -261,8 +261,10 @@ pub struct PlatformAuditQuery {
     pub tenant: Option<Uuid>,
     pub action: Option<String>,
     pub target: Option<String>,
-    pub from: Option<chrono::DateTime<chrono::Utc>>,
-    pub to: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, with = "shared::time::rfc3339::option")]
+    pub from: Option<shared::time::Timestamp>,
+    #[serde(default, with = "shared::time::rfc3339::option")]
+    pub to: Option<shared::time::Timestamp>,
 }
 
 pub async fn audit_records(

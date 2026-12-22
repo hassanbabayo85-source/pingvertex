@@ -134,7 +134,7 @@ impl AcknowledgeIncidentUseCase {
             metadata: json!({
                 "monitor_id": incident.monitor_id.0.to_string(),
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository
             .create(&entry)

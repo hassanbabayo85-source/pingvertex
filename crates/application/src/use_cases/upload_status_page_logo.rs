@@ -1,6 +1,5 @@
 use std::{error::Error, fmt, sync::Arc};
 
-use chrono::Utc;
 use serde_json::json;
 
 use crate::{
@@ -132,7 +131,7 @@ where
             action: AuditAction::StatusPageUpdated,
             target_id: status_page.id.0.to_string(),
             metadata: json!({ "has_logo": true }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository
             .create(&entry)

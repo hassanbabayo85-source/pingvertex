@@ -96,7 +96,7 @@ impl RemoveMemberUseCase {
                         action: domain::AuditAction::MemberRemoved,
                         target_id: target_user_id.0.to_string(),
                         metadata: serde_json::json!({}),
-                        created_at: chrono::Utc::now(),
+                        created_at: shared::time::utc_now(),
                     };
                     audit.create(&entry).await.map_err(MembershipError::Other)?;
                 }

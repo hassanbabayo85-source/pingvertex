@@ -1,6 +1,5 @@
 use std::{error::Error, fmt, sync::Arc};
 
-use chrono::Utc;
 use serde_json::json;
 
 use crate::ports::monitor_repository::QuotaCheckOutcome;
@@ -160,7 +159,7 @@ where
             metadata: json!({
                 "total_count": job.total_count(),
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository
             .create(&entry)

@@ -233,7 +233,7 @@ impl CreateApiKeyUseCase {
                 "name": api_key.name,
                 "scopes": api_key.scopes.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
         self.audit_log_entry_repository
             .create(&entry)

@@ -1,6 +1,5 @@
 use std::{error::Error, sync::Arc};
 
-use chrono::Utc;
 use domain::{
     AuditAction, AuditLogEntry, AuditLogEntryId,
     shared::policies::{AuthorizationPolicy, TenantOwned},
@@ -86,7 +85,7 @@ impl DeleteApiKeyUseCase {
                 metadata: json!({
                     "name": api_key.name,
                 }),
-                created_at: Utc::now(),
+                created_at: shared::time::utc_now(),
             };
             self.audit_log_entry_repository.create(&entry).await?;
         }

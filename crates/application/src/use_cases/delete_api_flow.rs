@@ -1,6 +1,5 @@
 use std::error::Error;
 
-use chrono::Utc;
 use serde_json::json;
 
 use crate::{
@@ -76,7 +75,7 @@ where
             metadata: json!({
                 "monitor_id": flow.monitor_id.0.to_string(),
             }),
-            created_at: Utc::now(),
+            created_at: shared::time::utc_now(),
         };
 
         self.api_flow_repository
