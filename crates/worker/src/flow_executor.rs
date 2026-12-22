@@ -29,14 +29,11 @@ use tokio::sync::Mutex;
 use crate::assertion_evaluator::{EvalContext, evaluate_assertions};
 use crate::placeholder_resolver::{StepResult, resolve_template};
 
-/// Cap on the TOTAL time a single flow (with up to 10 steps) may take
-/// BEFORE it is aborted entirely.
+/// Maximum duration of an entire flow, regardless of its step count.
 ///
-/// This is a cap on the WHOLE FLOW, NOT on each individual step — if
-/// each step only had its own independent timeout, a flow of 10 steps
-/// could run for a very long time (for example if every step came close
-/// to its own limit) while holding worker resources for no good
-/// reason.
+/// The domain step ceiling and configured tenant step limit bound the
+/// number of requests. This shared deadline bounds their total duration
+/// so sequential requests cannot each consume a full flow timeout.
 pub const FLOW_TOTAL_TIMEOUT_SECS: u64 = 60;
 
 /// Bound on a single step's response body, mirroring

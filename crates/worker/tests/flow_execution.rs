@@ -284,9 +284,39 @@ async fn step_fails_when_response_body_exceeds_the_size_cap() {
 
 // ===================== Step count limit (domain-level) =====================
 
-#[tokio::test]
-async fn flow_creation_rejects_more_than_ten_steps() {
-    let steps: Vec<ApiFlowStep> = (1..=11u16)
+#[test]
+fn flow_creation_accepts_the_domain_step_ceiling() {
+    use domain::entities::api_flow::MAX_STEPS;
+
+    let count = u16::try_from(MAX_STEPS).unwrap();
+    let steps = (1..=count)
+        .map(|order| {
+            step(
+                order,
+                &format!("Step {order}"),
+                "https://example.com",
+                vec![],
+            )
+        })
+        .collect();
+
+    let result = ApiFlow::new(
+        domain::shared::ids::ApiFlowId::new(),
+        MonitorId::new(),
+        TenantId::new(),
+        steps,
+    )
+    .expect("a valid flow at the domain ceiling must be accepted");
+
+    assert_eq!(result.steps().len(), MAX_STEPS);
+}
+
+#[test]
+fn flow_creation_rejects_steps_above_the_domain_ceiling() {
+    use domain::entities::api_flow::MAX_STEPS;
+
+    let count = u16::try_from(MAX_STEPS + 1).unwrap();
+    let steps = (1..=count)
         .map(|order| {
             step(
                 order,
@@ -304,7 +334,10 @@ async fn flow_creation_rejects_more_than_ten_steps() {
         steps,
     );
 
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(domain::errors::DomainError::TooManyFlowSteps)),
+        "a flow above the ceiling must return TooManyFlowSteps"
+    );
 }
 
 // Unused imports guard (VariableExtraction/ExtractSource kept available
