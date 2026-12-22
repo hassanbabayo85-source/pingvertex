@@ -119,11 +119,33 @@ services:
       ENVIRONMENT: local
       RUST_BACKTRACE: "1"
       REDIS_URL: redis://redis:6379
+      MTLS_CA_CERT_PATH: /app/certs/ca/ca-cert.pem
+      MTLS_SERVER_CERT_PATH: /app/certs/api/server-cert.pem
+      MTLS_SERVER_KEY_PATH: /app/certs/api/server-key.pem
+    volumes:
+      - type: bind
+        source: ${MTLS_CA_CERT_PATH_HOST:?MTLS_CA_CERT_PATH_HOST must be set}
+        target: /app/certs/ca/ca-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MTLS_SERVER_CERT_PATH_HOST:?MTLS_SERVER_CERT_PATH_HOST must be set}
+        target: /app/certs/api/server-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MTLS_SERVER_KEY_PATH_HOST:?MTLS_SERVER_KEY_PATH_HOST must be set}
+        target: /app/certs/api/server-key.pem
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       # Only the local dev convenience binding is kept here.
       # docker-compose.prod.yml clears even this with `ports: !reset []`,
       # so that in production the ONLY ingress path is Caddy on :443.
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${PV_API_HOST_PORT:-3000}:3000"
       # The mTLS port 3443 is deliberately NOT published. It is
       # reachable only via the `pv_agent_mtls` internal network (see the
       # `networks:` block at the bottom of this file), by the agent
@@ -231,6 +253,10 @@ services:
       - .env
     environment:
       AGENT_API_BASE_URL: https://api:3443/internal/v1
+      AGENT_CA_CERT_PATH: /app/certs/ca/ca-cert.pem
+      AGENT_CLIENT_CERT_PATH: /app/certs/agents/agent-us-east-1/client-cert.pem
+      AGENT_CLIENT_KEY_PATH: /app/certs/agents/agent-us-east-1/client-key.pem
+      GEOIP_DB_PATH: /app/data/geoip/GeoLite2-Country.mmdb
       AGENT_ID: agent-us-east-1
       # Region is authoritative on the SERVER side (see
       # migrations/0122_agent_registry.sql). This value is only used by
@@ -239,21 +265,32 @@ services:
       # registered region, and never trusts this value on its own.
       AGENT_REGION: us-east
       RUST_LOG: info
-    # client-key.pem is deliberately NOT baked into the image
-    # (see Dockerfile.agent). It is bind-mounted here from a location
-    # OUTSIDE the repository. Point AGENT_CLIENT_KEY_PATH_HOST at a
-    # securely-managed file on the host (e.g. `/etc/pingvertex/agents/...`).
+    # Read-only runtime identity and GeoIP files.
     volumes:
       - type: bind
-        # The previous `:-` default pointed at `./secrets/...`
-        # inside the repository. `:?` makes the variable mandatory, so
-        # the container will refuse to start if the operator has not
-        # explicitly pointed this at a file OUTSIDE the repo. This is
-        # what "mount at runtime as secret, least privilege" means in
-        # practice for a non-Swarm deployment.
-        source: ${AGENT_CLIENT_KEY_PATH_HOST:?AGENT_CLIENT_KEY_PATH_HOST must be set — the agent's mTLS private key must live outside the repository (see SECURITY_HARDENING.md)}
+        source: ${MTLS_CA_CERT_PATH_HOST:?MTLS_CA_CERT_PATH_HOST must be set}
+        target: /app/certs/ca/ca-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AGENT_CLIENT_CERT_PATH_HOST:?AGENT_CLIENT_CERT_PATH_HOST must be set}
+        target: /app/certs/agents/agent-us-east-1/client-cert.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AGENT_CLIENT_KEY_PATH_HOST:?AGENT_CLIENT_KEY_PATH_HOST must be set}
         target: /app/certs/agents/agent-us-east-1/client-key.pem
         read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GEOIP_DB_PATH_HOST:?GEOIP_DB_PATH_HOST must be set}
+        target: /app/data/geoip/GeoLite2-Country.mmdb
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       default: {}
       pv_agent_mtls: {}

@@ -13,7 +13,7 @@ const DEFAULT_MTLS_PORT: u16 = 3443;
 
 /// Default filesystem paths for the mTLS CA/server identity, relative to
 /// the process's working directory (`/app` in the container — see
-/// `Dockerfile.api`, which COPYs `certs/` alongside the binary).
+/// `docker-compose.yml`, which mounts certificates at runtime).
 /// Overridable via `MTLS_CA_CERT_PATH`, `MTLS_SERVER_CERT_PATH`,
 /// `MTLS_SERVER_KEY_PATH`.
 const DEFAULT_MTLS_CA_CERT_PATH: &str = "certs/ca/ca-cert.pem";

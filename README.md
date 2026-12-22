@@ -68,6 +68,24 @@ Full write-up in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); design rational
 - Docker and Docker Compose v2
 - Rust 1.85+ *(only if you want to build outside Docker)*
 
+### Runtime provisioning
+
+Before starting the stack:
+
+- Configure strong database passwords and application secrets.
+- Provision an internal CA, API server identity and agent client identity.
+- Ensure the API certificate is valid for hostname `api`.
+- Obtain GeoLite2 Country data from an authorized source.
+- Configure all six runtime file paths in `.env` using `.env.example` as the template.
+- Keep private keys outside the repository with restricted permissions.
+- Never mount the CA signing private key.
+
+Certificates, private keys and GeoIP data are mounted read-only.
+They are not included in the reusable container images.
+
+If port 3000 is occupied, set `PV_API_HOST_PORT=3005` in `.env`.
+The default host binding remains local-only on port 3000.
+
 ### Run the stack
 
 ```bash

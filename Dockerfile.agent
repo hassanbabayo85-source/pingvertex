@@ -13,7 +13,7 @@ COPY crates ./crates
     COPY apps/leptos-dashboard/Cargo.toml apps/leptos-dashboard/Cargo.toml
     RUN mkdir -p apps/leptos-dashboard/src && touch apps/leptos-dashboard/src/lib.rs
 
-RUN cargo build --release -p agent
+RUN cargo build --release --locked -p agent
 
 FROM debian:13.1-slim
 
@@ -28,17 +28,9 @@ COPY --from=builder /app/target/release/agent /usr/local/bin/agent
 
 RUN groupadd -r app && useradd -r -g app -u 1000 appuser
 
-# Agent Trust Boundary: the mTLS *private key* is NEVER baked
-# into the image. Only the CA cert and this agent's client *certificate*
-# are copied (they are public material). The private key MUST be
-# injected at runtime, for example via a read-only bind mount:
-#
-#   docker run -v /secure/path/client-key.pem:/app/certs/agents/agent-us-east-1/client-key.pem:ro ...
-#
-# or a Docker secret. See docker-compose.yml's `agent.secrets`.
-COPY --chown=appuser:app certs/ca/ca-cert.pem certs/ca/ca-cert.pem
-COPY --chown=appuser:app certs/agents/agent-us-east-1/client-cert.pem certs/agents/agent-us-east-1/client-cert.pem
-COPY --chown=appuser:app data/geoip/GeoLite2-Country.mmdb data/geoip/GeoLite2-Country.mmdb
+# Supply certificates and GeoIP data through runtime mounts.
+RUN install -d -o appuser -g app -m 0755 /app/certs/ca /app/certs/agents/agent-us-east-1 /app/data/geoip
+
 USER appuser
 
 CMD ["agent"]

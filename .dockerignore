@@ -10,3 +10,11 @@ target
 overview.xml
 *.cdx.json
 .metrics_token
+
+# Deployment secrets and runtime-only data
+.env
+.env.*
+certs/
+secrets/
+data/geoip/
+geoip.tar.gz
