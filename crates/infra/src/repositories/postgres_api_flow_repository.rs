@@ -292,8 +292,8 @@ struct ApiFlowRow {
     id: Uuid,
     monitor_id: Uuid,
     tenant_id: Uuid,
-    created_at: chrono::DateTime<chrono::Utc>,
-    updated_at: chrono::DateTime<chrono::Utc>,
+    created_at: shared::time::Timestamp,
+    updated_at: shared::time::Timestamp,
 }
 
 impl ApiFlowRow {

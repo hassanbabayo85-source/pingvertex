@@ -711,7 +711,7 @@ async fn update_audit_failure_preserves_original_flow_and_allows_retry() {
 
     let mut replacement = original.clone();
     replacement.steps[0].url_template = "https://example.com/updated-in-memory".into();
-    replacement.updated_at = Utc::now();
+    replacement.updated_at = shared::time::utc_now();
 
     let conflicting_entry = AuditLogEntry {
         metadata: json!({
@@ -802,7 +802,7 @@ async fn audited_update_rejects_missing_or_mismatched_flow() {
         ("wrong monitor", wrong_monitor),
     ] {
         candidate.steps[0].url_template = "https://example.com/must-not-persist".into();
-        candidate.updated_at = Utc::now();
+        candidate.updated_at = shared::time::utc_now();
 
         let entry = AuditLogEntry {
             id: AuditLogEntryId::new(),

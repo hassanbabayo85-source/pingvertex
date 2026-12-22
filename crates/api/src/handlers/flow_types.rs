@@ -285,8 +285,10 @@ pub struct ApiFlowHttpResponse {
     pub id: String,
     pub monitor_id: String,
     pub steps: Vec<ApiFlowStepHttpResponse>,
-    pub created_at: String,
-    pub updated_at: String,
+    #[serde(serialize_with = "shared::time::rfc3339::serialize_numeric_offset")]
+    pub created_at: shared::time::Timestamp,
+    #[serde(serialize_with = "shared::time::rfc3339::serialize_numeric_offset")]
+    pub updated_at: shared::time::Timestamp,
 }
 
 impl From<domain::entities::ApiFlow> for ApiFlowHttpResponse {
@@ -295,8 +297,8 @@ impl From<domain::entities::ApiFlow> for ApiFlowHttpResponse {
             id: flow.id.to_string(),
             monitor_id: flow.monitor_id.0.to_string(),
             steps: flow.steps.iter().map(Into::into).collect(),
-            created_at: flow.created_at.to_rfc3339(),
-            updated_at: flow.updated_at.to_rfc3339(),
+            created_at: flow.created_at,
+            updated_at: flow.updated_at,
         }
     }
 }
@@ -346,6 +348,23 @@ mod tests {
                 "SECURITY: {ctx} leaked plaintext '{needle}' in: {json}"
             );
         }
+    }
+
+    #[test]
+    fn http_timestamps_preserve_legacy_numeric_utc_offset() {
+        let mut flow = flow_with_secret_headers();
+
+        flow.created_at = shared::time::Timestamp::from_unix_timestamp_nanos(100_000_000).unwrap();
+
+        flow.updated_at =
+            shared::time::Timestamp::from_unix_timestamp_nanos(1_123_400_000).unwrap();
+
+        let response = ApiFlowHttpResponse::from(flow);
+        let json = serde_json::to_value(response).unwrap();
+
+        assert_eq!(json["created_at"], "1970-01-01T00:00:00.100+00:00");
+
+        assert_eq!(json["updated_at"], "1970-01-01T00:00:01.123400+00:00");
     }
 
     #[test]

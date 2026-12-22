@@ -1285,7 +1285,7 @@ async fn postgres_audited_update_rejects_missing_or_mismatched_flow() {
         ("wrong monitor", wrong_monitor),
     ] {
         candidate.steps[0].url_template = "https://example.com/must-not-persist".into();
-        candidate.updated_at = Utc::now();
+        candidate.updated_at = shared::time::utc_now();
 
         let entry = AuditLogEntry {
             id: AuditLogEntryId::new(),

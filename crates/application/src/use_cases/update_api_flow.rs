@@ -105,7 +105,7 @@ where
             .map_err(Box::<dyn Error + Send + Sync>::from)?;
 
         flow.created_at = existing.created_at;
-        flow.updated_at = Utc::now();
+        flow.updated_at = shared::time::utc_now();
 
         let entry = AuditLogEntry {
             id: AuditLogEntryId::new(),

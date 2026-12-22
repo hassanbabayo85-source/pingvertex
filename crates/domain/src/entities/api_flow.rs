@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use ::shared::time::{Timestamp, utc_now};
 use serde::{Deserialize, Serialize};
 
 use crate::entities::ApiFlowStep;
@@ -28,8 +28,10 @@ pub struct ApiFlow {
     pub monitor_id: MonitorId,
     pub tenant_id: TenantId,
     pub steps: Vec<ApiFlowStep>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub created_at: Timestamp,
+    #[serde(with = "::shared::time::rfc3339")]
+    pub updated_at: Timestamp,
 }
 
 impl ApiFlow {
@@ -61,7 +63,7 @@ impl ApiFlow {
             return Err(DomainError::FlowSerializedTooLarge);
         }
 
-        let now = Utc::now();
+        let now = utc_now();
 
         Ok(Self {
             id,
@@ -112,6 +114,31 @@ mod tests {
         .unwrap();
 
         assert_eq!(flow.steps().len(), 3);
+    }
+
+    #[test]
+    fn flow_timestamps_preserve_legacy_domain_json() {
+        let mut flow = ApiFlow::new(
+            ApiFlowId::new(),
+            MonitorId::new(),
+            TenantId::new(),
+            vec![step(1)],
+        )
+        .unwrap();
+
+        flow.created_at = Timestamp::from_unix_timestamp_nanos(100_000_000).unwrap();
+
+        flow.updated_at = Timestamp::from_unix_timestamp_nanos(1_123_400_000).unwrap();
+
+        let json = serde_json::to_value(&flow).unwrap();
+
+        assert_eq!(json["created_at"], "1970-01-01T00:00:00.100Z");
+
+        assert_eq!(json["updated_at"], "1970-01-01T00:00:01.123400Z");
+
+        let decoded: ApiFlow = serde_json::from_value(json).unwrap();
+
+        assert_eq!(decoded, flow);
     }
 
     #[test]

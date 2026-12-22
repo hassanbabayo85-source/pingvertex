@@ -74,6 +74,20 @@ pub mod rfc3339 {
         serializer.serialize_str(&formatted)
     }
 
+    /// Preserve the numeric UTC offset used by legacy HTTP responses.
+    pub fn serialize_numeric_offset<S>(value: &Timestamp, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let formatted = format_utc(value).map_err(serde::ser::Error::custom)?;
+
+        let prefix = formatted
+            .strip_suffix('Z')
+            .ok_or_else(|| serde::ser::Error::custom("expected canonical UTC timestamp"))?;
+
+        serializer.serialize_str(&format!("{prefix}+00:00"))
+    }
+
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Timestamp, D::Error>
     where
         D: Deserializer<'de>,
